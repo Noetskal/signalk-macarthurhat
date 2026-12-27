@@ -24,7 +24,9 @@ Das Skript stellt ein paar Fragen und richtet danach alles ein. Pfeiltasten bewe
 |---|---|
 | `macarthur-hat einrichten` | Auswahl der Anschlüsse ändern |
 | `macarthur-hat pruefen` | testen und mit Signal K verbinden |
-| `macarthur-hat hotspot` | WLAN-Hotspot einrichten, ändern, ein- und ausschalten |
+| `macarthur-hat hotspot` | WLAN-Hotspot einrichten, ein- und ausschalten |
+| `macarthur-hat hotspot aendern` | Name und Passwort ändern |
+| `macarthur-hat hotspot loeschen` | Hotspot löschen |
 | `macarthur-hat entfernen` | alles zurücknehmen |
 
 Nach `entfernen` bleiben Gruppen, installierte Pakete, `cmdline.txt` und die Verbindungen in Signal K unverändert. Zum Aktualisieren den ersten Befehl mit `einrichten` am Ende noch einmal ausführen.

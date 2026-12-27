@@ -49,6 +49,7 @@ Einzelne Schritte:
   $(start) einrichten   Anschlüsse auswählen und einschalten
   $(start) pruefen      testen, Signal-K-Verbindungen anlegen
   $(start) hotspot      WLAN-Hotspot einrichten, ein- und ausschalten
+                 (dazu: hotspot aendern, hotspot loeschen)
   $(start) entfernen    alles wieder zurücknehmen
 
 Als normaler Benutzer starten, nicht mit sudo. Das Skript fragt vor jeder
@@ -1189,15 +1190,18 @@ hotspot() {
     hotspot_moeglich || fehler "Der Hotspot braucht einen WLAN-Adapter und NetworkManager. Den gibt es ab Raspberry Pi OS Bookworm."
     anfang "WLAN-Hotspot" "läuft neben dem normalen WLAN des Pi"
     if ! hotspot_da; then
+        [[ "${1:-}" != loeschen ]] || fehler "Es ist kein Hotspot eingerichtet."
         hotspot_fragen || fehler "Abgebrochen, es wurde nichts geändert."
         [[ -z "$SUDO" ]] || $SUDO -v
         hotspot_anlegen
+    elif [[ -n "${1:-}" ]]; then hotspot_aendern "$1"
     else
-        local schalten=(an "Einschalten")
-        ! systemctl is-enabled --quiet macarthur-hotspot || schalten=(aus "Ausschalten")
-        liste eine "Der Hotspot $(hotspot_status). Was möchtest du tun?" "" "${schalten[@]}" \
-            aendern "Name und Passwort ändern" loeschen "Löschen" nichts "Nichts" || return 0
-        hotspot_aendern "$ANTWORT"
+        info "Der Hotspot $(hotspot_status)"
+        if systemctl is-enabled --quiet macarthur-hotspot; then
+            if frage "Hotspot ausschalten?"; then hotspot_aendern aus; fi
+        elif frage "Hotspot einschalten?" ja; then hotspot_aendern an; fi
+        info "Name und Passwort ändern: $(start) hotspot aendern"
+        info "Löschen: $(start) hotspot loeschen"
     fi
     ende "Fertig"
 }
@@ -1222,7 +1226,7 @@ oberflaeche
 case "${1:-}" in
     einrichten) einrichten ;;
     pruefen)    pruefen ;;
-    hotspot)    hotspot ;;
+    hotspot)    case "${2:-}" in ""|aendern|loeschen) hotspot "${2:-}" ;; *) hilfe; exit 1 ;; esac ;;
     entfernen)  entfernen ;;
     "")         # Beim ersten Mal einrichten, danach prüfen.
                 [[ -t 0 && -t 1 ]] || { hilfe; exit 1; }
