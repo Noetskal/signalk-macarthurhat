@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# MacArthur HAT v1.2 ohne OpenPlotter: Raspberry Pi 5 + Signal K Universal Installer
+# MacArthur HAT v1.2 ohne OpenPlotter an Signal K anschließen (Raspberry Pi 4 und 5)
 #
 # Anleitung: https://github.com/Noetskal/signalk-macarthurhat
 set -euo pipefail
 
 # Die Pfade lassen sich zum Testen überschreiben.
-CONFIG_TXT="${CONFIG_TXT:-/boot/firmware/config.txt}"
-CMDLINE_TXT="${CMDLINE_TXT:-/boot/firmware/cmdline.txt}"
+BOOT=/boot/firmware; [[ -e "$BOOT/config.txt" ]] || BOOT=/boot
+CONFIG_TXT="${CONFIG_TXT:-$BOOT/config.txt}"
+CMDLINE_TXT="${CMDLINE_TXT:-$BOOT/cmdline.txt}"
 QUADLET="${QUADLET:-$HOME/.config/containers/systemd/signalk-server.container}"
 MODEL_FILE="${MODEL_FILE:-/proc/device-tree/model}"
 ETC="${ETC:-/etc}"
@@ -15,14 +16,17 @@ SUDO="${SUDO-sudo}"
 
 BEGIN="# === BEGIN MACARTHUR HAT ==="
 END="# === END MACARTHUR HAT ==="
-SCHALTER=0
 CAN_UNIT="$ETC/systemd/system/macarthur-can0.service"
 MODULES="$ETC/modules-load.d/macarthur-i2c.conf"
 LIB="${LIB:-/usr/local/lib/macarthur-hat}"
 SCHALTER_UNIT="$ETC/systemd/system/macarthur-schalter.service"
 SEATALK_UNIT="$ETC/systemd/system/macarthur-seatalk.service"
 SEATALK_PORT=10141
-GERAETE=(/dev/ttyAMA0 /dev/ttyAMA2 /dev/ttyAMA4 /dev/i2c-1)
+
+# Reihenfolge wie im Auswahlmenü. AUSWAHL enthält die gewählten Namen.
+FUNKTIONEN=(ais nmea0183 nmea2000 1wire i2c seatalk1 schalter)
+STANDARD="ais nmea0183 nmea2000 1wire i2c"
+AUSWAHL=""
 
 # Aus einer Datei oder über bash <(curl ...) gestartet: der passende Aufruf für Hinweise.
 if [[ -f "$0" ]]; then START="bash $0"
@@ -30,9 +34,9 @@ else START="bash <(curl -fsSL https://raw.githubusercontent.com/Noetskal/signalk
 
 hilfe() {
     cat <<EOF
-MacArthur HAT v1.2 ohne OpenPlotter (Raspberry Pi 5, Signal K Universal Installer)
+MacArthur HAT v1.2 ohne OpenPlotter an Signal K anschließen (Raspberry Pi 4 und 5)
 
-Schnittstellen einschalten, danach neu starten:
+Anschlüsse auswählen und einschalten, danach neu starten:
   $START einrichten
 Nach dem Neustart testen und Signal-K-Verbindungen anlegen:
   $START pruefen
@@ -49,8 +53,7 @@ info()   { printf '[i]   %s\n' "$*"; }
 warn()   { printf '[!]   %s\n' "$*"; }
 fehler() { printf '[X]   %s\n' "$*" >&2; exit 1; }
 titel()  { printf '\n== %s ==\n' "$*"; }
-# Einmal eingerichtete Zusatzfunktionen bleiben ohne neue Frage erhalten.
-gewuenscht() { [[ -e "$1" ]] || frage "$2"; }
+hat()    { [[ " $AUSWAHL " == *" $1 "* ]]; }
 frage()  { local a; read -r -p "$1 [j/N] " a || a=""; [[ "$a" =~ ^[jJyY] ]]; }
 
 # Gibt eine Datei ohne unseren Block aus.
@@ -64,11 +67,11 @@ marker_pruefen() {
         || fehler "$1: die MACARTHUR-Markierungen sind beschädigt. Bitte von Hand korrigieren."
 }
 
-# Aktive Zeilen, die auf dem Pi 5 gelten, ohne unseren Block und ohne Leerzeichen.
+# Aktive Zeilen, die auf diesem Pi gelten, ohne unseren Block und ohne Leerzeichen.
 aktive_zeilen() {
-    ohne_block "$CONFIG_TXT" | tr -d '\r' | awk '
+    ohne_block "$CONFIG_TXT" | tr -d '\r' | awk -v pi="[pi$PI]" '
         BEGIN{g=1}
-        /^[ \t]*\[/{g=($0 ~ /\[(all|pi5)\]/);next}
+        /^[ \t]*\[/{g=(index($0,"[all]") || index($0,pi));next}
         g&&!/^[ \t]*(#|$)/{gsub(/[ \t]/,"");print}'
 }
 
@@ -89,32 +92,114 @@ schreiben() {
     rm -f "$tmp"; ok "$ziel geschrieben"
 }
 
-boot_zeilen() {
-    cat <<'EOF'
-dtparam=uart0=on
-dtoverlay=uart2-pi5
-dtoverlay=uart4-pi5
-dtparam=spi=on
-dtoverlay=mcp251xfd,spi0-1,oscillator=20000000,interrupt=25
-dtoverlay=w1-gpio,gpiopin=19
-dtparam=i2c_arm=on
-EOF
-    # Hält das Strommodul an, solange der Pi läuft, und schaltet es am Ende ab.
-    if [[ $SCHALTER = 1 ]]; then echo dtoverlay=gpio-poweroff,gpiopin=26,active_low=1; fi
+# Modell erkennen. Pi 4 und Pi 5 haben dieselben Pins, aber andere UART-Nummern.
+modell() {
+    local m
+    m=$(tr -d '\0' <"$MODEL_FILE" 2>/dev/null) || m=""
+    case "$m" in
+        *"Raspberry Pi 5"*|*"Compute Module 5"*) PI=5; NMEA_PORTS=(/dev/ttyAMA2 /dev/ttyAMA4) ;;
+        *"Raspberry Pi 4"*|*"Compute Module 4"*) PI=4; NMEA_PORTS=(/dev/ttyAMA3 /dev/ttyAMA5) ;;
+        *) fehler "Das Skript ist nur für den Raspberry Pi 4 und 5. Erkannt: ${m:-unbekannt}" ;;
+    esac
 }
 
-# Overlays, die dieselben Pins belegen oder dasselbe Gerät anders einrichten.
+# Bisherige Auswahl aus der Boot-Konfiguration lesen.
+auswahl_lesen() {
+    AUSWAHL=$(sed -n 's/^# Auswahl: //p' "$CONFIG_TXT" | tail -1)
+    [[ -z "$AUSWAHL" ]] || return 0
+    # Eingerichtet mit einer früheren Fassung, die immer alles eingeschaltet hat.
+    if grep -qxF "$BEGIN" "$CONFIG_TXT"; then
+        AUSWAHL=$STANDARD
+        [[ ! -e "$SEATALK_UNIT" ]] || AUSWAHL+=" seatalk1"
+        [[ ! -e "$SCHALTER_UNIT" ]] || AUSWAHL+=" schalter"
+    fi
+}
+
+auswahl_fragen() {
+    local vorher="${AUSWAHL:-$STANDARD}" nummern="" antwort i n neu
+    for i in "${!FUNKTIONEN[@]}"; do
+        [[ " $vorher " != *" ${FUNKTIONEN[i]} "* ]] || nummern+="${nummern:+ }$((i + 1))"
+    done
+    cat <<'EOF'
+  1  AIS (MAIANA)
+  2  NMEA 0183, zwei Anschlüsse (zum Beispiel Wind, GPS, Funkgerät)
+  3  NMEA 2000
+  4  1-Wire (Temperatur)
+  5  I2C-Sensoren (zum Beispiel Luftdruck, Kompass)
+  6  Seatalk1, nur Empfang
+  7  Ein/Aus-Schalter: 12V SW fährt den Pi herunter. Nur wählen, wenn
+     das 12-V-Strommodul des HAT den Pi versorgt.
+EOF
+    [[ $PI != 4 ]] || info "Auf dem Pi 4 schaltet Nummer 1 das eingebaute Bluetooth ab, weil es dieselbe Schnittstelle braucht."
+    while :; do
+        read -r -p "Nummern mit Leerzeichen, Enter für [$nummern]: " antwort || antwort=""
+        neu=" "
+        for n in ${antwort//,/ }; do
+            [[ "$n" =~ ^[1-7]$ ]] || { warn "Bitte nur Nummern von 1 bis 7 eingeben."; continue 2; }
+            neu+="${FUNKTIONEN[n-1]} "
+        done
+        [[ "$neu" != " " ]] || neu=" $vorher "
+        break
+    done
+    # Immer in derselben Reihenfolge und ohne Doppelte.
+    AUSWAHL=""
+    for n in "${FUNKTIONEN[@]}"; do
+        [[ "$neu" != *" $n "* ]] || AUSWAHL+="${AUSWAHL:+ }$n"
+    done
+    ok "Auswahl: $AUSWAHL"
+}
+
+# Gerätedateien, die Signal K für die Auswahl braucht.
+geraete() {
+    if hat ais; then echo /dev/ttyAMA0; fi
+    if hat nmea0183; then printf '%s\n' "${NMEA_PORTS[@]}"; fi
+    if hat i2c; then echo /dev/i2c-1; fi
+}
+
+boot_zeilen() {
+    if hat ais; then
+        if [[ $PI = 4 ]]; then printf '%s\n' enable_uart=1 dtoverlay=disable-bt
+        else echo dtparam=uart0=on; fi
+    fi
+    if hat nmea0183; then
+        if [[ $PI = 4 ]]; then printf '%s\n' dtoverlay=uart3 dtoverlay=uart5
+        else printf '%s\n' dtoverlay=uart2-pi5 dtoverlay=uart4-pi5; fi
+    fi
+    if hat nmea2000; then
+        printf '%s\n' dtparam=spi=on dtoverlay=mcp251xfd,spi0-1,oscillator=20000000,interrupt=25
+    fi
+    if hat 1wire; then echo dtoverlay=w1-gpio,gpiopin=19; fi
+    if hat i2c; then echo dtparam=i2c_arm=on; fi
+    # Hält das Strommodul an, solange der Pi läuft, und schaltet es am Ende ab.
+    if hat schalter; then echo dtoverlay=gpio-poweroff,gpiopin=26,active_low=1; fi
+}
+
+# Overlays, die Pins der gewählten Anschlüsse belegen oder dasselbe Gerät anders einrichten.
 konflikte() {
-    aktive_zeilen | grep -E \
-        '^dtoverlay=(uart[2-4]|midi-uart|mcp251|w1-gpio|spi0|spi1-|i2c0|i2c[1-3]-pi5|pwm|gpio-poweroff|gpio-shutdown)' \
-        | grep -vxF -f <(boot_zeilen; echo dtoverlay=uart2; echo dtoverlay=uart4) || true
+    local m="nichts"
+    if [[ $PI = 4 ]]; then
+        if hat ais; then m+="|miniuart-bt|midi-uart0"; fi
+        if hat nmea0183; then m+="|uart[35]|midi-uart[35]|i2c[35]|pwm|w1-gpio(-pullup)?(,pullup.*)?$"; fi
+        if hat nmea2000; then m+="|uart4|midi-uart4|i2c4"; fi
+    else
+        if hat ais; then m+="|midi-uart0"; fi
+        if hat nmea0183; then m+="|uart[24]|midi-uart[24]|i2c[23]-pi5|pwm|w1-gpio(-pullup)?(,pullup.*)?$"; fi
+        if hat nmea2000; then m+="|uart3|midi-uart3"; fi
+        if hat i2c; then m+="|i2c1-pi5"; fi
+    fi
+    if hat nmea2000; then m+="|mcp251|spi0"; fi
+    if hat 1wire; then m+="|w1-gpio|spi1-|pwm"; fi
+    if hat seatalk1; then m+="|spi1-"; fi
+    if hat schalter; then m+="|spi1-|gpio-poweroff|gpio-shutdown"; fi
+    aktive_zeilen | grep -E "^dtoverlay=($m)" \
+        | grep -vxF -f <(boot_zeilen; boot_zeilen | sed -n 's/-pi5$//p'; echo "#") || true
 }
 
 boot_block() {
     local da z
     da=$(aktive_zeilen)
     printf '%s\n[all]\n' "$BEGIN"
-    echo "# UART0: MAIANA, UART2/UART4: NMEA 0183 1 und 2, SPI: NMEA 2000, GPIO19: 1-Wire, I2C: Sensoren"
+    echo "# Auswahl: $AUSWAHL"
     while IFS= read -r z; do
         # Schon an anderer Stelle eingeschaltet: nicht doppelt laden.
         if grep -qxF "$z" <<<"$da" \
@@ -190,8 +275,8 @@ WantedBy=multi-user.target
 EOF
 }
 
-# Liest Seatalk1 an GPIO20 und schickt $STALK-Sätze an Signal K. Das läuft auf
-# dem Pi, weil dem Signal-K-Container die Python-Bibliothek gpiod fehlt.
+# Liest Seatalk1 an GPIO20 und schickt $STALK-Sätze an Signal K. Das läuft als
+# eigener Dienst, weil einem Signal-K-Container die Python-Bibliothek gpiod fehlt.
 seatalk_programm() {
     cat <<'EOF'
 """Seatalk1 von GPIO20 lesen und als $STALK-Sätze per UDP an Signal K schicken."""
@@ -255,9 +340,9 @@ def find_chip(gpiod):
     for path in sorted(glob.glob("/dev/gpiochip*")):
         if gpiod.is_gpiochip_device(path):
             with gpiod.Chip(path) as chip:
-                if chip.get_info().label == "pinctrl-rp1":
+                if chip.get_info().label in ("pinctrl-rp1", "pinctrl-bcm2711"):
                     return path
-    sys.exit("GPIO des Raspberry Pi 5 nicht gefunden")
+    sys.exit("GPIO des Raspberry Pi nicht gefunden")
 
 
 def main():
@@ -315,7 +400,7 @@ EOF
 container_datei() {
     local rest zeilen="" g
     rest=$(ohne_block "$QUADLET")
-    for g in "${GERAETE[@]}"; do
+    for g in $(geraete); do
         grep -qE "^AddDevice=-?$g(:|\$)" <<<"$rest" || zeilen+="AddDevice=-$g"$'\n'
     done
     awk -v b="$BEGIN" -v e="$END" -v z="$zeilen" '
@@ -325,33 +410,60 @@ container_datei() {
 
 voraussetzungen() {
     [[ $EUID -ne 0 || -n "${TESTLAUF:-}" ]] || fehler "Bitte ohne sudo starten, als der Benutzer, unter dem Signal K läuft."
-    grep -aq 'Raspberry Pi 5' "$MODEL_FILE" 2>/dev/null || fehler "Das Skript ist nur für den Raspberry Pi 5."
+    modell
     [[ -r "$CONFIG_TXT" ]] || fehler "$CONFIG_TXT nicht gefunden."
-    [[ -w "$QUADLET" ]] || fehler "$QUADLET nicht gefunden."
-    grep -q '^# === END USER ADDITIONS ===' "$QUADLET" || fehler "$QUADLET hat keinen Block USER ADDITIONS."
-    marker_pruefen "$CONFIG_TXT"; marker_pruefen "$QUADLET"
+    marker_pruefen "$CONFIG_TXT"
+    # Mit dem Universal Installer läuft Signal K im Container, sonst meist direkt auf dem Pi.
+    CONTAINER=0
+    if [[ -e "$QUADLET" ]]; then
+        CONTAINER=1
+        [[ -w "$QUADLET" ]] || fehler "$QUADLET ist nicht beschreibbar."
+        grep -q '^# === END USER ADDITIONS ===' "$QUADLET" || fehler "$QUADLET hat keinen Block USER ADDITIONS."
+        marker_pruefen "$QUADLET"
+    fi
+    auswahl_lesen
+}
+
+neustart_hinweis() {
+    if [[ $CONTAINER = 1 ]]; then echo "systemctl --user restart signalk-server"
+    else echo "sudo systemctl restart signalk"; fi
+}
+
+# dienst <Datei>: Unit von stdin schreiben und beim Start aktivieren.
+dienst() {
+    schreiben "$1" "$SUDO"
+    $SUDO systemctl daemon-reload
+    $SUDO systemctl enable "$(basename "$1")"
+}
+
+dienst_entfernen() {
+    [[ -e "$1" ]] || return 0
+    $SUDO systemctl disable --now "$(basename "$1")" || true
+    $SUDO rm -f "$1"
+    $SUDO systemctl daemon-reload
+    ok "$(basename "$1") entfernt"
 }
 
 einrichten() {
     voraussetzungen
-    local k neu seatalk=0 pakete=(i2c-tools can-utils jq curl)
+    local k neu pakete=(jq curl)
 
-    titel "Zusatzfunktionen"
-    if gewuenscht "$SCHALTER_UNIT" "Bekommt der Pi seinen Strom vom 12-V-Strommodul des HAT, und soll der Schalter an 12V SW ihn herunterfahren?"; then
-        command -v pinctrl >/dev/null || fehler "pinctrl fehlt: sudo apt install raspi-utils. Es wurde nichts geändert."
-        SCHALTER=1; ok "Ein/Aus-Schalter: ja"
-    else info "Ein/Aus-Schalter: nein"; fi
-    if gewuenscht "$SEATALK_UNIT" "Ist am HAT Seatalk1 angeschlossen oder geplant?"; then
-        seatalk=1; pakete+=(python3-libgpiod); ok "Seatalk1: ja"
-    else info "Seatalk1: nein"; fi
+    titel "Welche Anschlüsse des HAT möchtest du benutzen?"
+    auswahl_fragen
+    if hat i2c; then pakete+=(i2c-tools); fi
+    if hat nmea2000; then pakete+=(can-utils); fi
+    if hat seatalk1; then pakete+=(python3-libgpiod); fi
+    if hat schalter && ! command -v pinctrl >/dev/null; then
+        fehler "pinctrl fehlt: sudo apt install raspi-utils. Es wurde nichts geändert."
+    fi
 
     k=$(konflikte)
     if [[ -n "$k" ]]; then
         printf '%s\n' "$k"
-        fehler "Diese Zeilen in $CONFIG_TXT passen nicht zum HAT. Bitte mit # auskommentieren und neu starten. Es wurde nichts geändert."
+        fehler "Diese Zeilen in $CONFIG_TXT passen nicht zur Auswahl. Bitte mit # auskommentieren und neu starten. Es wurde nichts geändert."
     fi
 
-    titel "Boot-Konfiguration"
+    titel "Boot-Konfiguration (Raspberry Pi $PI)"
     neu=$(mktemp)
     { ohne_block "$CONFIG_TXT" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'; echo; boot_block; } >"$neu"
     if cmp -s "$neu" "$CONFIG_TXT"; then
@@ -363,48 +475,55 @@ einrichten() {
     fi
     rm -f "$neu"
 
-    # Eine Anmeldekonsole auf UART0 würde die MAIANA stören.
-    if grep -qE '(^| )console=ttyAMA0' "$CMDLINE_TXT"; then
-        if frage "Auf der MAIANA-Schnittstelle läuft eine Anmeldekonsole. Abschalten?"; then
-            sed -E 's/(^| )console=ttyAMA0[^ ]*/\1/g; s/  +/ /g; s/^ //' "$CMDLINE_TXT" | schreiben "$CMDLINE_TXT" "$SUDO"
-        else
-            warn "Die Konsole bleibt an, die MAIANA wird so nicht funktionieren."
+    if hat ais; then
+        # Eine Anmeldekonsole auf UART0 würde das AIS stören. Auf dem Pi 4 heißt UART0 dort auch serial0.
+        k='ttyAMA0'; [[ $PI != 4 ]] || k='(ttyAMA0|serial0)'
+        if grep -qE "(^| )console=$k" "$CMDLINE_TXT"; then
+            if frage "Auf der AIS-Schnittstelle läuft eine Anmeldekonsole. Abschalten?"; then
+                sed -E "s/(^| )console=${k}[^ ]*/\1/g; s/  +/ /g; s/^ //" "$CMDLINE_TXT" | schreiben "$CMDLINE_TXT" "$SUDO"
+            else
+                warn "Die Konsole bleibt an, das AIS wird so nicht funktionieren."
+            fi
         fi
+        # Ältere Systeme starten auf dem Pi 4 einen Bluetooth-Dienst an UART0.
+        if [[ $PI = 4 ]]; then $SUDO systemctl disable hciuart 2>/dev/null || true; fi
     fi
 
-    titel "NMEA 2000 und I2C beim Start"
-    if grep -qsE '^Name=can(0|\*)' "$ETC"/systemd/network/*.network; then
-        ok "can0 wird schon von systemd-networkd gestartet"
-    else
-        can_dienst | schreiben "$CAN_UNIT" "$SUDO"
-        $SUDO systemctl daemon-reload
-        $SUDO systemctl enable macarthur-can0.service
-    fi
-    echo i2c-dev | schreiben "$MODULES" "$SUDO"
+    titel "Dienste"
+    if ! hat nmea2000; then dienst_entfernen "$CAN_UNIT"
+    elif grep -qsE '^Name=can(0|\*)' "$ETC"/systemd/network/*.network; then ok "can0 wird schon von systemd-networkd gestartet"
+    else can_dienst | dienst "$CAN_UNIT"; fi
 
-    if [[ $SCHALTER = 1 ]]; then
-        titel "Ein/Aus-Schalter"
+    if hat i2c; then echo i2c-dev | schreiben "$MODULES" "$SUDO"
+    else $SUDO rm -f "$MODULES"; fi
+
+    if hat schalter; then
         schalter_programm | schreiben "$LIB/schalter.sh" "$SUDO"
-        schalter_dienst | schreiben "$SCHALTER_UNIT" "$SUDO"
-        $SUDO systemctl daemon-reload
-        $SUDO systemctl enable macarthur-schalter.service
-    fi
-    if [[ $seatalk = 1 ]]; then
-        titel "Seatalk1"
+        schalter_dienst | dienst "$SCHALTER_UNIT"
+    else dienst_entfernen "$SCHALTER_UNIT"; fi
+
+    if hat seatalk1; then
         seatalk_programm | schreiben "$LIB/seatalk.py" "$SUDO"
-        seatalk_dienst | schreiben "$SEATALK_UNIT" "$SUDO"
-        $SUDO systemctl daemon-reload
-        $SUDO systemctl enable macarthur-seatalk.service
-    fi
+        seatalk_dienst | dienst "$SEATALK_UNIT"
+    else dienst_entfernen "$SEATALK_UNIT"; fi
 
     titel "Rechte und Testprogramme"
     $SUDO usermod -aG dialout,i2c "$(id -un)"
     $SUDO apt-get install -y "${pakete[@]}" \
         || warn "Pakete konnten nicht installiert werden. Vor 'pruefen' nachholen: sudo apt install ${pakete[*]}"
+    if hat seatalk1 && ! python3 -c 'import gpiod; gpiod.request_lines' 2>/dev/null; then
+        warn "Seatalk1 braucht python3-libgpiod ab Version 2. Mit der installierten Version läuft es nicht."
+    fi
 
-    titel "Signal-K-Container"
-    neu=$(mktemp); container_datei >"$neu"
-    schreiben "$QUADLET" "" <"$neu"; rm -f "$neu"
+    titel "Signal K"
+    if [[ $CONTAINER = 1 ]]; then
+        neu=$(mktemp); container_datei >"$neu"
+        schreiben "$QUADLET" "" <"$neu"; rm -f "$neu"
+    else
+        info "Kein Container des Universal Installers gefunden. Läuft Signal K direkt auf dem Pi, ist nichts weiter nötig."
+        info "Läuft es in einem anderen Container, dort bitte selbst durchreichen: $(geraete | tr '\n' ' ')"
+        if hat nmea2000 || hat seatalk1; then info "Für NMEA 2000 und Seatalk1 braucht dieser Container außerdem das Netzwerk des Pi (network=host)."; fi
+    fi
 
     titel "Fertig"
     echo "Jetzt neu starten:"
@@ -429,27 +548,30 @@ nmea_suchen() {
 
 sk_port() {
     local p
-    p=$(sed -n 's/^Environment=PORT=\([0-9][0-9]*\).*/\1/p' "$QUADLET" | head -1)
+    p=${SIGNALK_PORT:-}
+    if [[ -z "$p" && $CONTAINER = 1 ]]; then p=$(sed -n 's/^Environment=PORT=\([0-9][0-9]*\).*/\1/p' "$QUADLET" | head -1); fi
     echo "${p:-3000}"
 }
 
-verbindungen_lesen() {
-    [[ -s "$TOKEN_FILE" ]] || return 1
-    curl -fsS -m 10 -H "Authorization: Bearer $(cat "$TOKEN_FILE")" "http://127.0.0.1:$(sk_port)/skServer/providers"
+# Ohne Token klappt der Zugriff nur, wenn in Signal K keine Anmeldung eingerichtet ist.
+sk_api() {
+    local kopf=()
+    if [[ -s "$TOKEN_FILE" ]]; then kopf=(-H "Authorization: Bearer $(cat "$TOKEN_FILE")"); fi
+    curl -sS -m 10 "${kopf[@]}" "$@" "http://127.0.0.1:$(sk_port)/skServer/providers"
 }
+
+verbindungen_lesen() { sk_api -f | jq -ce 'arrays'; }
 
 # verbindung <id> <Gerät> <JSON>: legt an, wenn weder ID noch Gerät belegt sind.
 verbindung() {
     local id=$1 geraet=$2 json=$3 code
     if [[ -z "$VERBINDUNGEN" ]]; then
-        info "Bitte in Signal K unter Data Connections anlegen: ID $id, $geraet"
+        info "Bitte in Signal K unter Data Connections anlegen: ID $id, $(jq -r '[.type, .options.type, (.options | .device // .interface // "Port \(.port)"), (.options.baudrate // empty | "\(.) Baud")] | join(", ")' <<<"$json")"
         return
     fi
     if belegt "$id" "$geraet"; then ok "Verbindung für $geraet gibt es schon"; return; fi
     frage "Signal-K-Verbindung '$id' für $geraet anlegen?" || return 0
-    code=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' -X POST \
-        -H "Authorization: Bearer $(cat "$TOKEN_FILE")" -H 'Content-Type: application/json' \
-        --data "$json" "http://127.0.0.1:$(sk_port)/skServer/providers") || code=000
+    code=$(sk_api -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data "$json") || code=000
     if [[ "$code" == 200 ]]; then ok "Verbindung '$id' angelegt"; NEU=1
     else warn "Verbindung '$id' nicht angelegt (HTTP $code). Bitte in Signal K von Hand anlegen."; fi
 }
@@ -496,34 +618,46 @@ i2c_erkennen() {
 
 pruefen() {
     voraussetzungen
-    local g p baud wind=0 id_c frames n
-    NEU=0; VERBINDUNGEN=$(verbindungen_lesen 2>/dev/null) || VERBINDUNGEN=""
+    [[ -n "$AUSWAHL" ]] || fehler "Noch nicht eingerichtet. Zuerst: $START einrichten"
     command -v jq >/dev/null || fehler "jq fehlt: sudo apt install jq"
+    local g p baud daten=0 i id frames n
+    NEU=0; VERBINDUNGEN=$(verbindungen_lesen 2>/dev/null) || VERBINDUNGEN=""
+    info "Raspberry Pi $PI, Auswahl: $AUSWAHL"
 
-    titel "Geräte auf dem Pi und im Container"
-    for g in "${GERAETE[@]}"; do
-        if [[ ! -e "$g" ]]; then warn "$g fehlt auf dem Pi. Schon 'einrichten' und neu gestartet?"
-        elif podman exec signalk-server sh -c "[ -r $g ] && [ -w $g ]" 2>/dev/null; then ok "$g"
-        else warn "$g ist auf dem Pi da, aber im Container nicht nutzbar: systemctl --user daemon-reload && systemctl --user restart signalk-server"; fi
-    done
+    if [[ -n "$(geraete)" ]]; then
+        titel "Geräte"
+        for g in $(geraete); do
+            if [[ ! -e "$g" ]]; then warn "$g fehlt auf dem Pi. Schon 'einrichten' und neu gestartet?"
+            elif [[ $CONTAINER = 0 ]]; then
+                if [[ -r "$g" && -w "$g" ]]; then ok "$g"
+                else warn "$g ist da, aber $(id -un) hat keinen Zugriff. Schon neu gestartet?"; fi
+            elif podman exec signalk-server sh -c "[ -r $g ] && [ -w $g ]" 2>/dev/null; then ok "$g"
+            else warn "$g ist auf dem Pi da, aber im Container nicht nutzbar: systemctl --user daemon-reload && systemctl --user restart signalk-server"; fi
+        done
+    fi
 
-    titel "MAIANA (ttyAMA0)"
-    if [[ -e /dev/ttyAMA0 ]]; then verbindung maiana /dev/ttyAMA0 "$(seriell_json maiana /dev/ttyAMA0 38400)"; fi
+    if hat ais; then
+        titel "AIS (ttyAMA0)"
+        if [[ -e /dev/ttyAMA0 ]]; then verbindung maiana /dev/ttyAMA0 "$(seriell_json maiana /dev/ttyAMA0 38400)"; fi
+        info "Plugin für die MAIANA: https://github.com/Noetskal/signalk-maiana"
+    fi
 
-    titel "Windsensor (NMEA 0183)"
-    for p in /dev/ttyAMA2 /dev/ttyAMA4; do
-        [[ -e "$p" ]] || continue
-        if belegt "-" "$p"; then ok "Verbindung für $p gibt es schon"; wind=1; continue; fi
-        info "Höre auf $p ..."
-        if baud=$(nmea_suchen "$p"); then
-            ok "Daten auf $p mit $baud Baud"; wind=1
-            id_c=nmea0183-1; [[ "$p" == /dev/ttyAMA4 ]] && id_c=nmea0183-2
-            verbindung "$id_c" "$p" "$(seriell_json "$id_c" "$p" "$baud")"
-        fi
-    done
-    [[ $wind = 1 ]] || warn "Keine NMEA-0183-Daten. Hat der Sensor Strom? Sonst RX+ und RX- am HAT tauschen, das ist laut Doku unschädlich."
+    if hat nmea0183; then
+        titel "NMEA 0183"
+        for i in 0 1; do
+            p=${NMEA_PORTS[i]}; id=nmea0183-$((i + 1))
+            [[ -e "$p" ]] || continue
+            if belegt "-" "$p"; then ok "Verbindung für $p gibt es schon"; daten=1; continue; fi
+            info "Höre auf $p (Anschluss $((i + 1))) ..."
+            if baud=$(nmea_suchen "$p"); then
+                ok "Daten auf $p mit $baud Baud"; daten=1
+                verbindung "$id" "$p" "$(seriell_json "$id" "$p" "$baud")"
+            fi
+        done
+        [[ $daten = 1 ]] || warn "Keine NMEA-0183-Daten. Hat das Gerät Strom? Sonst RX+ und RX- am HAT tauschen, das ist laut Doku unschädlich."
+    fi
 
-    if [[ -e "$SEATALK_UNIT" ]]; then
+    if hat seatalk1; then
         titel "Seatalk1"
         if ! systemctl is-active --quiet macarthur-seatalk; then
             warn "Der Dienst läuft nicht. Details: systemctl status macarthur-seatalk"
@@ -532,7 +666,7 @@ pruefen() {
         verbindung seatalk1 "UDP-Port $SEATALK_PORT, NMEA 0183" '{"id":"seatalk1","enabled":true,"type":"NMEA0183","logging":false,"options":{"type":"udp","port":"'$SEATALK_PORT'","validateChecksum":true}}'
     fi
 
-    if [[ -e "$SCHALTER_UNIT" ]]; then
+    if hat schalter; then
         titel "Ein/Aus-Schalter"
         if systemctl is-active --quiet macarthur-schalter; then ok "Der Dienst läuft"
         else warn "Der Dienst läuft nicht. Details: systemctl status macarthur-schalter"; fi
@@ -546,37 +680,42 @@ pruefen() {
         esac
     fi
 
-    titel "NMEA 2000 (can0)"
-    if [[ "$(ip -br link show can0 2>/dev/null)" =~ [[:space:]]UP[[:space:]] ]]; then
-        ok "can0 läuft"
-        frames=$(timeout 4 candump can0 2>/dev/null | head -50 | wc -l || true)
-        if (( frames > 0 )); then ok "$frames Nachrichten empfangen"
-        else warn "Keine Nachrichten. Hat das NMEA-2000-Netz Strom, stimmen die Abschlusswiderstände?"; fi
-        verbindung nmea2000 can0 '{"id":"nmea2000","enabled":true,"type":"NMEA2000","logging":false,"options":{"type":"canbus-canboatjs","interface":"can0"}}'
-    else
-        warn "can0 läuft nicht. Details: systemctl status macarthur-can0; sudo dmesg | grep -i mcp251"
+    if hat nmea2000; then
+        titel "NMEA 2000 (can0)"
+        if [[ "$(ip -br link show can0 2>/dev/null)" =~ [[:space:]]UP[[:space:]] ]]; then
+            ok "can0 läuft"
+            frames=$(timeout 4 candump can0 2>/dev/null | head -50 | wc -l || true)
+            if (( frames > 0 )); then ok "$frames Nachrichten empfangen"
+            else warn "Keine Nachrichten. Hat das NMEA-2000-Netz Strom, stimmen die Abschlusswiderstände?"; fi
+            verbindung nmea2000 can0 '{"id":"nmea2000","enabled":true,"type":"NMEA2000","logging":false,"options":{"type":"canbus-canboatjs","interface":"can0"}}'
+        else
+            warn "can0 läuft nicht. Details: systemctl status macarthur-can0; sudo dmesg | grep -i mcp251"
+        fi
     fi
 
-    titel "1-Wire"
-    n=0
-    for g in /sys/bus/w1/devices/*-*; do
-        [[ -e "$g/w1_slave" ]] || continue
-        n=$((n+1)); p=$(sed -n 's/.*t=\(-\{0,1\}[0-9]*\).*/\1/p' "$g/w1_slave" || true)
-        ok "${g##*/}: $(awk -v t="${p:-0}" 'BEGIN{printf "%.1f", t/1000}') °C"
-    done
-    if (( n > 0 )); then
-        podman exec signalk-server ls /sys/bus/w1/devices >/dev/null 2>&1 \
-            || warn "Die 1-Wire-Sensoren sind im Container nicht sichtbar."
-        info "Dafür im Signal K Appstore installieren: signalk-1wire-temperature"
-    else warn "Kein 1-Wire-Sensor gefunden."; fi
+    if hat 1wire; then
+        titel "1-Wire"
+        n=0
+        for g in /sys/bus/w1/devices/*-*; do
+            [[ -e "$g/w1_slave" ]] || continue
+            n=$((n+1)); p=$(sed -n 's/.*t=\(-\{0,1\}[0-9]*\).*/\1/p' "$g/w1_slave" || true)
+            ok "${g##*/}: $(awk -v t="${p:-0}" 'BEGIN{printf "%.1f", t/1000}') °C"
+        done
+        if (( n > 0 )); then
+            [[ $CONTAINER = 0 ]] || podman exec signalk-server ls /sys/bus/w1/devices >/dev/null 2>&1 \
+                || warn "Die 1-Wire-Sensoren sind im Container nicht sichtbar."
+            info "Dafür im Signal K Appstore installieren: signalk-1wire-temperature"
+        else warn "Kein 1-Wire-Sensor gefunden."; fi
+    fi
 
-    titel "I2C"
-    if [[ -e /dev/i2c-1 ]] && command -v i2cdetect >/dev/null; then i2c_erkennen
-    else warn "I2C ist nicht bereit (/dev/i2c-1 oder i2c-tools fehlt)."; fi
+    if hat i2c; then
+        titel "I2C"
+        if [[ -e /dev/i2c-1 ]] && command -v i2cdetect >/dev/null; then i2c_erkennen
+        else warn "I2C ist nicht bereit (/dev/i2c-1 oder i2c-tools fehlt)."; fi
+        info "Plugin für BME680 und MPU-9250/6500: https://github.com/Noetskal/signalk-i2c"
+    fi
 
-    info "Plugin für BME680 und MPU-9250/6500: https://github.com/Noetskal/signalk-i2c"
-
-    if [[ $NEU = 1 ]]; then titel "Fertig"; echo "Neue Verbindungen aktivieren:  systemctl --user restart signalk-server"; fi
+    if [[ $NEU = 1 ]]; then titel "Fertig"; echo "Neue Verbindungen aktivieren:  $(neustart_hinweis)"; fi
 }
 
 entfernen() {
@@ -584,13 +723,9 @@ entfernen() {
     frage "Alle Änderungen des Skripts zurücknehmen?" || exit 0
     local t u; t=$(mktemp)
     ohne_block "$CONFIG_TXT" >"$t"; schreiben "$CONFIG_TXT" "$SUDO" <"$t"
-    ohne_block "$QUADLET" >"$t"; schreiben "$QUADLET" "" <"$t"; rm -f "$t"
-    for u in "$CAN_UNIT" "$SCHALTER_UNIT" "$SEATALK_UNIT"; do
-        [[ -e "$u" ]] || continue
-        $SUDO systemctl disable "$(basename "$u")" || true
-        $SUDO rm -f "$u"
-    done
-    $SUDO systemctl daemon-reload
+    if [[ $CONTAINER = 1 ]]; then ohne_block "$QUADLET" >"$t"; schreiben "$QUADLET" "" <"$t"; fi
+    rm -f "$t"
+    for u in "$CAN_UNIT" "$SCHALTER_UNIT" "$SEATALK_UNIT"; do dienst_entfernen "$u"; done
     $SUDO rm -f "$MODULES" "$LIB/schalter.sh" "$LIB/seatalk.py"
     ok "Zurückgenommen. Neu starten: sudo reboot"
     info "Unverändert bleiben: Gruppen, installierte Pakete, cmdline.txt (Sicherung daneben) und Signal-K-Verbindungen."

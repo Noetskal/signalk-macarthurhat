@@ -2,7 +2,12 @@
 
 Richtet das [MacArthur HAT](https://macarthur-hat-documentation.readthedocs.io/) v1.2 ohne OpenPlotter für Signal K ein.
 
-Voraussetzungen: Raspberry Pi 5 und Signal K über den [Universal Installer](https://github.com/dirkwa/signalk-universal-installer).
+Du wählst, welche Anschlüsse des HAT du benutzt, und das Skript richtet nur diese ein.
+
+- **Raspberry Pi:** 4 oder 5
+- **Signal K:** über den [Universal Installer](https://github.com/dirkwa/signalk-universal-installer) oder direkt auf dem Pi installiert
+
+Das Skript ist bisher nur mit nachgestellten Geräten getestet, noch nicht auf einem echten Pi.
 
 ## Einrichten
 
@@ -11,7 +16,7 @@ Auf dem Pi als normaler Benutzer ausführen, nicht mit `sudo`:
     bash <(curl -fsSL https://raw.githubusercontent.com/Noetskal/signalk-macarthurhat/main/macarthur-setup.sh) einrichten
     sudo reboot
 
-Zuerst fragt das Skript, ob der Ein/Aus-Schalter und Seatalk1 eingerichtet werden sollen. Danach zeigt es die Änderung an der Boot-Konfiguration, fragt noch einmal nach und legt Sicherungskopien an.
+Zuerst fragt das Skript nach den Anschlüssen. Danach zeigt es die Änderung an der Boot-Konfiguration, fragt noch einmal nach und legt Sicherungskopien an. Um die Auswahl später zu ändern, `einrichten` noch einmal ausführen.
 
 Das geht auch ohne angeschlossene Geräte. Nach dem Neustart testen, für die Suche nach Geräten müssen diese Strom haben:
 
@@ -21,16 +26,24 @@ Das geht auch ohne angeschlossene Geräte. Nach dem Neustart testen, für die Su
 
 ## Was eingerichtet wird
 
-| Funktion | Anschluss | Gerät |
-|---|---|---|
-| AIS (MAIANA) | UART0 | `/dev/ttyAMA0` |
-| NMEA 0183, Anschluss 1 | UART2 | `/dev/ttyAMA2` |
-| NMEA 0183, Anschluss 2 | UART4 | `/dev/ttyAMA4` |
-| NMEA 2000 | SPI0 CE1, GPIO25 | `can0`, 250 kbit/s |
-| 1-Wire | GPIO19 | `/sys/bus/w1/devices` |
-| I2C-Sensoren | GPIO2, GPIO3 | `/dev/i2c-1` |
-| Seatalk1, nur Empfang (auf Wunsch) | GPIO20 | UDP-Port 10141 |
-| Ein/Aus-Schalter (auf Wunsch) | GPIO21, GPIO26 | Dienst `macarthur-schalter` |
+| Nr. | Funktion | Pins | Pi 5 | Pi 4 |
+|---|---|---|---|---|
+| 1 | AIS (MAIANA) | GPIO14, GPIO15 | `/dev/ttyAMA0` | `/dev/ttyAMA0` |
+| 2 | NMEA 0183, Anschluss 1 | GPIO4, GPIO5 | `/dev/ttyAMA2` | `/dev/ttyAMA3` |
+| 2 | NMEA 0183, Anschluss 2 | GPIO12, GPIO13 | `/dev/ttyAMA4` | `/dev/ttyAMA5` |
+| 3 | NMEA 2000, 250 kbit/s | SPI0 CE1, GPIO25 | `can0` | `can0` |
+| 4 | 1-Wire | GPIO19 | `/sys/bus/w1/devices` | `/sys/bus/w1/devices` |
+| 5 | I2C-Sensoren | GPIO2, GPIO3 | `/dev/i2c-1` | `/dev/i2c-1` |
+| 6 | Seatalk1, nur Empfang | GPIO20 | UDP-Port 10141 | UDP-Port 10141 |
+| 7 | Ein/Aus-Schalter | GPIO21, GPIO26 | Dienst `macarthur-schalter` | Dienst `macarthur-schalter` |
+
+Auf dem Pi 4 schaltet Nummer 1 das eingebaute Bluetooth ab, weil es dieselbe Schnittstelle braucht.
+
+### Signal K ohne Universal Installer
+
+Findet das Skript den Container des Universal Installers nicht, richtet es nur die Schnittstellen auf dem Pi ein. Läuft Signal K direkt auf dem Pi, reicht das. Das Skript dann als der Benutzer starten, unter dem Signal K läuft. In einem anderen Container musst du die angezeigten Geräte selbst durchreichen.
+
+Ist in Signal K eine Anmeldung eingerichtet, kann `pruefen` die Verbindungen dort nicht selbst anlegen und zeigt stattdessen die nötigen Angaben. Hat Signal K einen anderen Port als 3000, `SIGNALK_PORT=…` vor den Befehl setzen.
 
 ### Ein/Aus-Schalter
 
@@ -42,7 +55,7 @@ Vor der ersten Benutzung `pruefen` ausführen. Es kontrolliert, ob das Strommodu
 
 ### Seatalk1
 
-Ein Dienst auf dem Pi (`macarthur-seatalk`) liest die Daten und schickt sie als `$STALK`-Sätze an Signal K. `pruefen` legt dort die passende Verbindung an. Die Seatalk-Verbindung von Signal K selbst funktioniert im Container nicht, weil ihm die Python-Bibliothek `gpiod` fehlt.
+Ein Dienst auf dem Pi (`macarthur-seatalk`) liest die Daten und schickt sie als `$STALK`-Sätze an Signal K. `pruefen` legt dort die passende Verbindung an. Die Seatalk-Verbindung von Signal K selbst funktioniert im Container des Universal Installers nicht, weil ihm die Python-Bibliothek `gpiod` fehlt. Der Dienst braucht `python3-libgpiod` ab Version 2.
 
 ## Passende Plugins
 
