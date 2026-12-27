@@ -15,26 +15,35 @@ Auf dem Pi als normaler Benutzer ausführen, nicht mit `sudo`:
 
     bash <(curl -fsSL https://raw.githubusercontent.com/Noetskal/signalk-macarthurhat/main/macarthur-setup.sh)
 
-Es öffnet sich ein Menü. Pfeiltasten bewegen die Auswahl, die Leertaste kreuzt an, Enter bestätigt.
+Das Skript stellt ein paar Fragen und richtet danach alles ein. Pfeiltasten bewegen die Auswahl, die Leertaste kreuzt an, Enter bestätigt.
 
-1. **Anschlüsse auswählen und einrichten:** Das Skript zeigt die Änderung an der Boot-Konfiguration, fragt nach und legt eine Sicherungskopie an. Das geht auch ohne angeschlossene Geräte. Danach startet der Pi neu.
-2. Wieder anmelden und das Menü mit `macarthur-hat` öffnen. Diesen Befehl legt das Skript beim Einrichten an, er funktioniert ohne Internet.
-3. **Prüfen und mit Signal K verbinden:** sucht die angeschlossenen Geräte und legt fehlende Verbindungen in Signal K an. Die Geräte müssen dafür Strom haben.
+1. **Einrichten:** Anschlüsse auswählen, auf Wunsch einen WLAN-Hotspot anlegen und die Änderung an der Boot-Konfiguration bestätigen. Vorher wird eine Sicherungskopie angelegt. Das geht auch ohne angeschlossene Geräte. Danach startet der Pi neu.
+2. **Prüfen:** Wieder anmelden und `macarthur-hat` eingeben. Diesen Befehl legt das Skript beim Einrichten an, er funktioniert ohne Internet. Er sucht die angeschlossenen Geräte und legt fehlende Verbindungen in Signal K an. Die Geräte müssen dafür Strom haben.
 
-Das Menü lässt sich jederzeit wieder öffnen, um die Auswahl zu ändern. **Einrichtung zurücknehmen** macht alles rückgängig. Unverändert bleiben dabei Gruppen, installierte Pakete, `cmdline.txt` und die Verbindungen in Signal K.
+| Befehl | Wirkung |
+|---|---|
+| `macarthur-hat einrichten` | Auswahl der Anschlüsse ändern |
+| `macarthur-hat pruefen` | testen und mit Signal K verbinden |
+| `macarthur-hat hotspot` | WLAN-Hotspot einrichten, ändern, ein- und ausschalten |
+| `macarthur-hat entfernen` | alles zurücknehmen |
 
-Ohne Menü geht es mit `macarthur-hat einrichten`, `pruefen`, `hotspot` und `entfernen`. Zum Aktualisieren den ersten Befehl noch einmal ausführen und neu einrichten.
+Nach `entfernen` bleiben Gruppen, installierte Pakete, `cmdline.txt` und die Verbindungen in Signal K unverändert. Zum Aktualisieren den ersten Befehl mit `einrichten` am Ende noch einmal ausführen.
 
 ## WLAN-Hotspot
 
-Der Pi kann an Bord ein eigenes WLAN aufbauen. Name und Passwort fragt das Menü ab. Der Hotspot startet danach bei jedem Neustart und lässt sich im Menü aus- und wieder einschalten.
+Der Pi kann ein eigenes WLAN aufbauen und gleichzeitig mit einem anderen WLAN verbunden bleiben. Geräte im Hotspot nutzen dessen Internet mit.
 
 - Signal K im Hotspot: `http://10.42.0.1:3000`
 - SSH im Hotspot: `ssh <Benutzer>@10.42.0.1`
 
-Mit nur einem WLAN-Adapter kann der Pi nicht gleichzeitig im Hotspot und in einem anderen WLAN sein. Internet bekommt er dann über Kabel oder einen zweiten WLAN-Adapter und gibt es an die Geräte im Hotspot weiter. Nach dem Ausschalten verbindet er sich wieder mit bekannten WLANs.
+Der eingebaute WLAN-Chip kann beides nur auf demselben Kanal. Der Dienst `macarthur-hotspot` legt dafür den zweiten Adapter `ap0` an und stellt den Hotspot immer auf den Kanal des anderen WLANs ein. Daraus folgt:
 
-Der Hotspot nutzt 2,4 GHz und WPA2 und braucht NetworkManager, also Raspberry Pi OS ab Bookworm.
+- Wechselt das andere WLAN den Kanal, startet der Hotspot kurz neu.
+- Ist das andere WLAN im 5-GHz-Band, läuft auch der Hotspot dort. Auf den Kanälen 52 bis 144 darf der Pi keinen Hotspot aufbauen. Abhilfe: im Router einen Kanal von 36 bis 48 oder 2,4 GHz einstellen.
+- Beide WLANs teilen sich die Geschwindigkeit.
+- Es gibt [Berichte](https://github.com/raspberrypi/bookworm-feedback/issues/220), dass der Pi 5 in diesem Betrieb nach Stunden oder Tagen das andere WLAN verliert. Zuverlässiger ist ein zweiter WLAN-Adapter am USB-Anschluss. Sind mehrere Adapter da, fragt das Skript, welcher den Hotspot aufbaut.
+
+Voraussetzung ist NetworkManager, also Raspberry Pi OS ab Bookworm.
 
 ## Was eingerichtet wird
 
