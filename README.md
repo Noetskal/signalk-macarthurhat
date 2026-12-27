@@ -11,9 +11,9 @@ Auf dem Pi als normaler Benutzer ausführen, nicht mit `sudo`:
     bash <(curl -fsSL https://raw.githubusercontent.com/Noetskal/signalk-macarthurhat/main/macarthur-setup.sh) einrichten
     sudo reboot
 
-Das Skript zeigt die Änderung an der Boot-Konfiguration, fragt nach und legt Sicherungskopien an.
+Zuerst fragt das Skript, ob der Ein/Aus-Schalter und Seatalk1 eingerichtet werden sollen. Danach zeigt es die Änderung an der Boot-Konfiguration, fragt noch einmal nach und legt Sicherungskopien an.
 
-Nach dem Neustart testen. Die angeschlossenen Geräte müssen dabei Strom haben:
+Das geht auch ohne angeschlossene Geräte. Nach dem Neustart testen, für die Suche nach Geräten müssen diese Strom haben:
 
     bash <(curl -fsSL https://raw.githubusercontent.com/Noetskal/signalk-macarthurhat/main/macarthur-setup.sh) pruefen
 
@@ -29,8 +29,20 @@ Nach dem Neustart testen. Die angeschlossenen Geräte müssen dabei Strom haben:
 | NMEA 2000 | SPI0 CE1, GPIO25 | `can0`, 250 kbit/s |
 | 1-Wire | GPIO19 | `/sys/bus/w1/devices` |
 | I2C-Sensoren | GPIO2, GPIO3 | `/dev/i2c-1` |
+| Seatalk1, nur Empfang (auf Wunsch) | GPIO20 | UDP-Port 10141 |
+| Ein/Aus-Schalter (auf Wunsch) | GPIO21, GPIO26 | Dienst `macarthur-schalter` |
 
-Seatalk1 und der Ein/Aus-Schalter werden nicht eingerichtet.
+### Ein/Aus-Schalter
+
+Nur sinnvoll, wenn das 12-V-Strommodul des HAT den Pi versorgt. Wird 12V SW abgeschaltet, fährt der Pi nach etwa drei Sekunden herunter, danach nimmt das HAT ihm den Strom. Beim Einschalten startet er wieder.
+
+Der Schalter wird erst überwacht, wenn seit dem Start 12 V an 12V SW anlagen. Am Schreibtisch mit USB-Netzteil bleibt der Pi also an. Netzteil und Strommodul nicht gleichzeitig anschließen.
+
+Vor der ersten Benutzung `pruefen` ausführen. Es kontrolliert, ob das Strommodul bis zum Ende des Herunterfahrens an bleibt.
+
+### Seatalk1
+
+Ein Dienst auf dem Pi (`macarthur-seatalk`) liest die Daten und schickt sie als `$STALK`-Sätze an Signal K. `pruefen` legt dort die passende Verbindung an. Die Seatalk-Verbindung von Signal K selbst funktioniert im Container nicht, weil ihm die Python-Bibliothek `gpiod` fehlt.
 
 ## Passende Plugins
 
