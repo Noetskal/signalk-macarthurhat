@@ -22,39 +22,120 @@ LIB="${LIB:-/usr/local/lib/macarthur-hat}"
 SCHALTER_UNIT="$ETC/systemd/system/macarthur-schalter.service"
 SEATALK_UNIT="$ETC/systemd/system/macarthur-seatalk.service"
 SEATALK_PORT=10141
+HOTSPOT=macarthur-hotspot
+HOTSPOT_IP=10.42.0.1
+BEFEHL="${BEFEHL:-/usr/local/bin/macarthur-hat}"
+QUELLE=https://raw.githubusercontent.com/Noetskal/signalk-macarthurhat/main/macarthur-setup.sh
 
 # Reihenfolge wie im Auswahlmenü. AUSWAHL enthält die gewählten Namen.
 FUNKTIONEN=(ais nmea0183 nmea2000 1wire i2c seatalk1 schalter)
 STANDARD="ais nmea0183 nmea2000 1wire i2c"
 AUSWAHL=""
 
-# Aus einer Datei oder über bash <(curl ...) gestartet: der passende Aufruf für Hinweise.
-if [[ -f "$0" ]]; then START="bash $0"
-else START="bash <(curl -fsSL https://raw.githubusercontent.com/Noetskal/signalk-macarthurhat/main/macarthur-setup.sh)"; fi
+# Der passende Aufruf für Hinweise. Nach dem Einrichten gibt es den Befehl macarthur-hat.
+start() {
+    if [[ -x "$BEFEHL" ]]; then basename "$BEFEHL"
+    elif [[ -f "$0" ]]; then echo "bash $0"
+    else echo "bash <(curl -fsSL $QUELLE)"; fi
+}
 
 hilfe() {
     cat <<EOF
 MacArthur HAT v1.2 ohne OpenPlotter an Signal K anschließen (Raspberry Pi 4 und 5)
 
-Anschlüsse auswählen und einschalten, danach neu starten:
-  $START einrichten
-Nach dem Neustart testen und Signal-K-Verbindungen anlegen:
-  $START pruefen
-Alles wieder zurücknehmen:
-  $START entfernen
+Menü öffnen:
+  $(start)
+Oder direkt:
+  $(start) einrichten   Anschlüsse auswählen und einschalten
+  $(start) pruefen      nach dem Neustart testen, Signal-K-Verbindungen anlegen
+  $(start) hotspot      WLAN-Hotspot einrichten, ein- und ausschalten
+  $(start) entfernen    alles wieder zurücknehmen
 
 Als normaler Benutzer starten, nicht mit sudo. Das Skript fragt vor jeder
 Änderung an der Boot-Konfiguration und legt Sicherungskopien an.
 EOF
 }
 
-ok()     { printf '[OK]  %s\n' "$*"; }
+F_OK="" F_WARN="" F_FEHLER="" F_AUS=""
+if [[ -t 1 ]]; then F_OK=$'\e[32m' F_WARN=$'\e[33m' F_FEHLER=$'\e[31m' F_AUS=$'\e[0m'; fi
+
+ok()     { printf '%s[OK]%s  %s\n' "$F_OK" "$F_AUS" "$*"; }
 info()   { printf '[i]   %s\n' "$*"; }
-warn()   { printf '[!]   %s\n' "$*"; }
-fehler() { printf '[X]   %s\n' "$*" >&2; exit 1; }
+warn()   { printf '%s[!]%s   %s\n' "$F_WARN" "$F_AUS" "$*"; }
+fehler() { printf '%s[X]%s   %s\n' "$F_FEHLER" "$F_AUS" "$*" >&2; exit 1; }
 titel()  { printf '\n== %s ==\n' "$*"; }
 hat()    { [[ " $AUSWAHL " == *" $1 "* ]]; }
-frage()  { local a; read -r -p "$1 [j/N] " a || a=""; [[ "$a" =~ ^[jJyY] ]]; }
+
+# Fenster gibt es nur in einem ausreichend großen Terminal, sonst einfache Fragen als Text.
+FENSTER=0 BREITE=76 ZEILEN=24
+oberflaeche() {
+    local groesse
+    [[ -t 0 && -t 1 && "${TERM:-dumb}" != dumb ]] && command -v whiptail >/dev/null || return 0
+    groesse=$(stty size 2>/dev/null) || return 0
+    ZEILEN=${groesse% *}; BREITE=$((${groesse#* } - 4))
+    (( ZEILEN >= 20 && BREITE >= 56 )) || return 0
+    (( BREITE <= 76 )) || BREITE=76
+    [[ "$(locale charmap 2>/dev/null)" == UTF-8 ]] || export LC_ALL=C.UTF-8
+    FENSTER=1
+}
+
+# Zeigt ein Fenster auf einem eigenen Bildschirm, damit die Ausgabe davor stehen bleibt.
+# Das Ergebnis geht nach stdout.
+fenster() {
+    local rc=0
+    tput smcup >&2 2>/dev/null || true
+    whiptail --backtitle "MacArthur HAT" "$@" 3>&1 1>&2 2>&3 || rc=$?
+    tput rmcup >&2 2>/dev/null || true
+    return $rc
+}
+
+# Höhe eines Fensters für diesen Text plus <Zusatz> Zeilen.
+hoehe() {
+    local n
+    n=$(( $(fold -s -w $((BREITE - 4)) <<<"$1" | wc -l) + $2 ))
+    echo $(( n < ZEILEN - 2 ? n : ZEILEN - 2 ))
+}
+
+# frage <Text> [ja]: mit "ja" ist im Fenster Ja vorausgewählt.
+frage() {
+    local a opt=()
+    if [[ $FENSTER = 1 ]]; then
+        [[ "${2:-}" == ja ]] || opt+=(--defaultno)
+        # Nur bei Bedarf rollen: dann muss man erst mit Tab zu den Knöpfen wechseln.
+        (( $(fold -s -w $((BREITE - 4)) <<<"$1" | wc -l) + 7 <= ZEILEN - 2 )) || opt+=(--scrolltext)
+        fenster "${opt[@]}" --yes-button Ja --no-button Nein --yesno "$1" "$(hoehe "$1" 7)" "$BREITE"
+        return
+    fi
+    read -r -p "$1 [j/N] " a || a=""
+    [[ "$a" =~ ^[jJyY] ]]
+}
+
+# eingabe <Text> <Vorgabe>: gibt die Eingabe aus. Rückgabe 1 bei Abbruch.
+eingabe() {
+    local a
+    if [[ $FENSTER = 1 ]]; then
+        fenster --ok-button Weiter --cancel-button Abbrechen --inputbox "$1" "$(hoehe "$1" 8)" "$BREITE" "$2"
+        return
+    fi
+    read -r -p "$1${2:+ [$2]}: " a || return 1
+    echo "${a:-$2}"
+}
+
+# auswahl <Text> <Vorgabe> <Wert> <Beschriftung> ...: gibt den gewählten Wert aus.
+auswahl() {
+    local text=$1 vorgabe=$2 a i werte=(); shift 2
+    if [[ $FENSTER = 1 ]]; then
+        fenster --notags --ok-button Weiter --cancel-button "${ZURUECK:-Zurück}" --default-item "$vorgabe" \
+            --menu "$text" "$(hoehe "$text" $(($# / 2 + 8)))" "$BREITE" $(($# / 2)) "$@"
+        return
+    fi
+    printf '%s\n' "$text" >&2
+    while (( $# )); do werte+=("$1"); printf '  %s  %s\n' "${#werte[@]}" "$2" >&2; shift 2; done
+    read -r -p "Nummer, Enter für ${ZURUECK:-Zurück}: " a || return 1
+    [[ "$a" =~ ^[0-9]$ ]] || return 1
+    i=$((a - 1)); (( i >= 0 && i < ${#werte[@]} )) || return 1
+    echo "${werte[i]}"
+}
 
 # Gibt eine Datei ohne unseren Block aus.
 ohne_block() {
@@ -115,8 +196,46 @@ auswahl_lesen() {
     fi
 }
 
+# Setzt AUSWAHL aus einer Liste, immer in derselben Reihenfolge und ohne Doppelte.
+auswahl_setzen() {
+    local n
+    AUSWAHL=""
+    for n in "${FUNKTIONEN[@]}"; do
+        [[ " $1 " != *" $n "* ]] || AUSWAHL+="${AUSWAHL:+ }$n"
+    done
+}
+
+auswahl_fenster() {
+    local vorher=$1 text neu i punkte=()
+    local namen=("AIS (MAIANA)" "NMEA 0183, zwei Anschlüsse (Wind, GPS, Funk)" "NMEA 2000"
+        "1-Wire (Temperatur)" "I2C-Sensoren (Luftdruck, Kompass)" "Seatalk1, nur Empfang"
+        "Ein/Aus-Schalter an 12V SW")
+    text="Welche Anschlüsse des HAT möchtest du benutzen?"$'\n\n'"Pfeiltasten: bewegen. Leertaste: an oder aus. Enter: weiter."
+    [[ $PI != 4 ]] || text+=$'\n'"Auf dem Pi 4 schaltet AIS das eingebaute Bluetooth ab."
+    while :; do
+        punkte=()
+        for i in "${!FUNKTIONEN[@]}"; do
+            if [[ " $vorher " == *" ${FUNKTIONEN[i]} "* ]]; then punkte+=("${FUNKTIONEN[i]}" "${namen[i]}" on)
+            else punkte+=("${FUNKTIONEN[i]}" "${namen[i]}" off); fi
+        done
+        neu=$(fenster --title "Anschlüsse" --notags --separate-output --ok-button Weiter --cancel-button Abbrechen \
+            --checklist "$text" "$(hoehe "$text" 15)" "$BREITE" 7 "${punkte[@]}") \
+            || fehler "Abgebrochen, es wurde nichts geändert."
+        auswahl_setzen "${neu//$'\n'/ }"
+        if hat schalter && [[ " $vorher " != *" schalter "* ]] \
+            && ! frage "Versorgt das 12-V-Strommodul des HAT den Pi mit Strom?"$'\n\n'"Nur dann ist der Schalter sinnvoll. Bei Nein lasse ich ihn weg."; then
+            auswahl_setzen "${AUSWAHL/schalter/}"
+        fi
+        vorher=$AUSWAHL
+        [[ -z "$AUSWAHL" ]] || break
+        text="Bitte mindestens einen Anschluss mit der Leertaste ankreuzen."
+    done
+    ok "Auswahl: $AUSWAHL"
+}
+
 auswahl_fragen() {
     local vorher="${AUSWAHL:-$STANDARD}" nummern="" antwort i n neu
+    if [[ $FENSTER = 1 ]]; then auswahl_fenster "$vorher"; return; fi
     for i in "${!FUNKTIONEN[@]}"; do
         [[ " $vorher " != *" ${FUNKTIONEN[i]} "* ]] || nummern+="${nummern:+ }$((i + 1))"
     done
@@ -141,11 +260,7 @@ EOF
         [[ "$neu" != " " ]] || neu=" $vorher "
         break
     done
-    # Immer in derselben Reihenfolge und ohne Doppelte.
-    AUSWAHL=""
-    for n in "${FUNKTIONEN[@]}"; do
-        [[ "$neu" != *" $n "* ]] || AUSWAHL+="${AUSWAHL:+ }$n"
-    done
+    auswahl_setzen "$neu"
     ok "Auswahl: $AUSWAHL"
 }
 
@@ -444,11 +559,39 @@ dienst_entfernen() {
     ok "$(basename "$1") entfernt"
 }
 
+# Zeigt, was sich an der Boot-Konfiguration ändert, und fragt nach.
+aenderung_bestaetigen() {
+    local text neu alt
+    if [[ $FENSTER = 0 ]]; then
+        diff -u --label vorher --label nachher "$CONFIG_TXT" "$1" || true
+        frage "Diese Änderung schreiben?"; return
+    fi
+    neu=$(diff "$CONFIG_TXT" "$1" | grep -E '^> *[^[# ]' | sed 's/^> /  /' || true)
+    alt=$(diff "$CONFIG_TXT" "$1" | grep -E '^< *[^[# ]' | sed 's/^< /  /' || true)
+    text="Änderung an $CONFIG_TXT. Vorher wird eine Sicherungskopie angelegt."$'\n'
+    [[ -z "$neu" ]] || text+=$'\n'"Kommt dazu:"$'\n'"$neu"$'\n'
+    [[ -z "$alt" ]] || text+=$'\n'"Fällt weg:"$'\n'"$alt"$'\n'
+    frage "$text"$'\n'"Schreiben?" ja
+}
+
+# Legt das Skript als Befehl macarthur-hat ab, damit es an Bord ohne Internet startet.
+befehl_installieren() {
+    local t
+    [[ ! "$0" -ef "$BEFEHL" ]] || return 0
+    t=$(mktemp)
+    if [[ -f "$0" ]]; then cp "$0" "$t"; else curl -fsSL -m 20 "$QUELLE" -o "$t" || true; fi
+    if [[ -s "$t" ]] && bash -n "$t" 2>/dev/null; then
+        $SUDO install -D -m 0755 "$t" "$BEFEHL"
+        ok "Ab jetzt startest du dieses Menü mit dem Befehl: $(basename "$BEFEHL")"
+    else warn "Der Befehl $(basename "$BEFEHL") konnte nicht angelegt werden."; fi
+    rm -f "$t"
+}
+
 einrichten() {
     voraussetzungen
     local k neu pakete=(jq curl)
 
-    titel "Welche Anschlüsse des HAT möchtest du benutzen?"
+    [[ $FENSTER = 1 ]] || titel "Welche Anschlüsse des HAT möchtest du benutzen?"
     auswahl_fragen
     if hat i2c; then pakete+=(i2c-tools); fi
     if hat nmea2000; then pakete+=(can-utils); fi
@@ -469,8 +612,7 @@ einrichten() {
     if cmp -s "$neu" "$CONFIG_TXT"; then
         ok "$CONFIG_TXT ist schon richtig"
     else
-        diff -u --label vorher --label nachher "$CONFIG_TXT" "$neu" || true
-        frage "Diese Änderung schreiben?" || fehler "Abgebrochen, es wurde nichts geändert."
+        aenderung_bestaetigen "$neu" || fehler "Abgebrochen, es wurde nichts geändert."
         schreiben "$CONFIG_TXT" "$SUDO" <"$neu"
     fi
     rm -f "$neu"
@@ -479,7 +621,7 @@ einrichten() {
         # Eine Anmeldekonsole auf UART0 würde das AIS stören. Auf dem Pi 4 heißt UART0 dort auch serial0.
         k='ttyAMA0'; [[ $PI != 4 ]] || k='(ttyAMA0|serial0)'
         if grep -qE "(^| )console=$k" "$CMDLINE_TXT"; then
-            if frage "Auf der AIS-Schnittstelle läuft eine Anmeldekonsole. Abschalten?"; then
+            if frage "Auf der AIS-Schnittstelle läuft eine Anmeldekonsole. Sie stört das AIS. Abschalten?" ja; then
                 sed -E "s/(^| )console=${k}[^ ]*/\1/g; s/  +/ /g; s/^ //" "$CMDLINE_TXT" | schreiben "$CMDLINE_TXT" "$SUDO"
             else
                 warn "Die Konsole bleibt an, das AIS wird so nicht funktionieren."
@@ -525,11 +667,14 @@ einrichten() {
         if hat nmea2000 || hat seatalk1; then info "Für NMEA 2000 und Seatalk1 braucht dieser Container außerdem das Netzwerk des Pi (network=host)."; fi
     fi
 
+    befehl_installieren
     titel "Fertig"
-    echo "Jetzt neu starten:"
-    echo "  sudo reboot"
-    echo "Danach zum Testen:"
-    echo "  $START pruefen"
+    echo "Nach dem Neustart wieder anmelden und testen mit:"
+    echo "  $(start) pruefen"
+    if frage "Eingerichtet. Damit die Anschlüsse funktionieren, muss der Pi neu starten."$'\n\n'"Melde dich danach wieder an und starte: $(start) pruefen"$'\n\n'"Jetzt neu starten?" ja; then
+        $SUDO reboot; exit 0
+    fi
+    echo "Später neu starten mit:  sudo reboot"
 }
 
 # Sucht NMEA 0183 auf einem Port. Gibt die Baudrate aus, wenn Daten kommen.
@@ -570,10 +715,30 @@ verbindung() {
         return
     fi
     if belegt "$id" "$geraet"; then ok "Verbindung für $geraet gibt es schon"; return; fi
-    frage "Signal-K-Verbindung '$id' für $geraet anlegen?" || return 0
-    code=$(sk_api -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data "$json") || code=000
-    if [[ "$code" == 200 ]]; then ok "Verbindung '$id' angelegt"; NEU=1
-    else warn "Verbindung '$id' nicht angelegt (HTTP $code). Bitte in Signal K von Hand anlegen."; fi
+    OFFEN+=("$id"); OFFEN_TEXT+=("$id für $geraet"); OFFEN_JSON+=("$json")
+    info "Verbindung für $geraet fehlt noch"
+}
+
+# Fragt am Ende einmal nach allen fehlenden Verbindungen und legt sie an.
+verbindungen_anlegen() {
+    local i code neu="" punkte=() text="Diese Verbindungen fehlen in Signal K. Welche soll ich anlegen?"
+    (( ${#OFFEN[@]} > 0 )) || return 0
+    titel "Verbindungen in Signal K"
+    if [[ $FENSTER = 1 ]]; then
+        for i in "${!OFFEN[@]}"; do punkte+=("$i" "${OFFEN_TEXT[i]}" on); done
+        neu=$(fenster --title "Signal K" --notags --separate-output --ok-button Anlegen --cancel-button Überspringen \
+            --checklist "$text" "$(hoehe "$text" $((${#OFFEN[@]} + 7)))" "$BREITE" "${#OFFEN[@]}" "${punkte[@]}") || neu=""
+        neu=${neu//$'\n'/ }
+    else
+        for i in "${!OFFEN[@]}"; do
+            if frage "Signal-K-Verbindung ${OFFEN_TEXT[i]} anlegen?"; then neu+=" $i"; fi
+        done
+    fi
+    for i in $neu; do
+        code=$(sk_api -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data "${OFFEN_JSON[i]}") || code=000
+        if [[ "$code" == 200 ]]; then ok "Verbindung '${OFFEN[i]}' angelegt"; NEU=1
+        else warn "Verbindung '${OFFEN[i]}' nicht angelegt (HTTP $code). Bitte in Signal K von Hand anlegen."; fi
+    done
 }
 
 belegt() {
@@ -618,10 +783,11 @@ i2c_erkennen() {
 
 pruefen() {
     voraussetzungen
-    [[ -n "$AUSWAHL" ]] || fehler "Noch nicht eingerichtet. Zuerst: $START einrichten"
+    [[ -n "$AUSWAHL" ]] || fehler "Noch nicht eingerichtet. Zuerst: $(start) einrichten"
     command -v jq >/dev/null || fehler "jq fehlt: sudo apt install jq"
     local g p baud daten=0 i id frames n
-    NEU=0; VERBINDUNGEN=$(verbindungen_lesen 2>/dev/null) || VERBINDUNGEN=""
+    NEU=0; OFFEN=(); OFFEN_TEXT=(); OFFEN_JSON=()
+    VERBINDUNGEN=$(verbindungen_lesen 2>/dev/null) || VERBINDUNGEN=""
     info "Raspberry Pi $PI, Auswahl: $AUSWAHL"
 
     if [[ -n "$(geraete)" ]]; then
@@ -715,7 +881,146 @@ pruefen() {
         info "Plugin für BME680 und MPU-9250/6500: https://github.com/Noetskal/signalk-i2c"
     fi
 
-    if [[ $NEU = 1 ]]; then titel "Fertig"; echo "Neue Verbindungen aktivieren:  $(neustart_hinweis)"; fi
+    verbindungen_anlegen
+    if [[ $NEU = 1 ]]; then
+        if [[ $CONTAINER = 1 ]] && frage "Die neuen Verbindungen werden nach einem Neustart von Signal K aktiv. Jetzt neu starten?" ja; then
+            if systemctl --user restart signalk-server; then ok "Signal K neu gestartet"; else warn "Neustart fehlgeschlagen: $(neustart_hinweis)"; fi
+        else echo "Neue Verbindungen aktivieren:  $(neustart_hinweis)"; fi
+    fi
+    titel "Fertig"
+}
+
+# --- WLAN-Hotspot über NetworkManager, wie in der Oberfläche von Raspberry Pi OS ---
+
+nm()             { LC_ALL=C.UTF-8 $SUDO nmcli "$@"; }
+hotspot_wert()   { LC_ALL=C.UTF-8 nmcli -e no -g "$1" connection show "$HOTSPOT" 2>/dev/null; }
+hotspot_da()     { command -v nmcli >/dev/null && [[ -n "$(hotspot_wert connection.uuid)" ]]; }
+hotspot_aktiv()  { [[ "$(hotspot_wert GENERAL.STATE)" == activated ]]; }
+hotspot_status() {
+    if ! hotspot_da; then echo "nicht eingerichtet"
+    elif hotspot_aktiv; then echo "an ($(hotspot_wert 802-11-wireless.ssid))"
+    elif [[ "$(hotspot_wert connection.autoconnect)" == yes ]]; then echo "startet beim nächsten Neustart"
+    else echo "aus"; fi
+}
+
+# Läuft diese SSH-Sitzung über den WLAN-Adapter?
+ssh_ueber() {
+    local ip
+    ip=$(awk '{print $3}' <<<"${SSH_CONNECTION:-}")
+    [[ -n "$ip" && "$(ip -o addr show dev "$1" 2>/dev/null)" == *" $ip/"* ]]
+}
+
+hotspot_adapter() {
+    local d liste=()
+    while IFS= read -r d; do
+        [[ "$(LC_ALL=C nmcli -g WIFI-PROPERTIES.AP device show "$d" 2>/dev/null)" == yes ]] && liste+=("$d" "$d")
+    done < <(LC_ALL=C nmcli -t -f DEVICE,TYPE device | sed -n 's/:wifi$//p')
+    case ${#liste[@]} in
+        0) fehler "Kein WLAN-Adapter gefunden, der einen Hotspot aufbauen kann." ;;
+        2) echo "${liste[0]}" ;;
+        *) auswahl "Welcher WLAN-Adapter soll den Hotspot aufbauen? wlan0 ist meist der eingebaute." "${liste[0]}" "${liste[@]}" ;;
+    esac
+}
+
+# Ohne WLAN-Land sperrt Raspberry Pi OS das WLAN.
+hotspot_land() {
+    local land vorgabe
+    command -v raspi-config >/dev/null || return 0
+    [[ -z "$($SUDO raspi-config nonint get_wifi_country 2>/dev/null)" ]] || return 0
+    vorgabe=$(sed -n 's/^[a-z]*_\([A-Z][A-Z]\).*/\1/p' <<<"${LANG:-}")
+    land=$(eingabe "In welchem Land wird das WLAN benutzt? Zwei Buchstaben, zum Beispiel DE" "${vorgabe:-DE}") || return 1
+    $SUDO raspi-config nonint do_wifi_country "${land^^}" || fehler "Das Land '$land' wurde nicht angenommen."
+}
+
+hotspot_einrichten() {
+    local dev ssid pw text neu=1 werte
+    dev=$(hotspot_adapter) || return 0
+    text="Name des Hotspots"
+    ssid=$(hotspot_wert 802-11-wireless.ssid) || ssid=$(uname -n)
+    while :; do
+        ssid=$(eingabe "$text" "$ssid") || return 0
+        (( $(printf %s "$ssid" | wc -c) >= 1 && $(printf %s "$ssid" | wc -c) <= 32 )) && break
+        text="Der Name darf höchstens 32 Zeichen haben. Umlaute zählen doppelt."
+    done
+    text="Passwort des Hotspots, mindestens 8 Zeichen, ohne Umlaute"; pw=""
+    while :; do
+        pw=$(eingabe "$text" "$pw") || return 0
+        LC_ALL=C bash -c '[[ $1 =~ ^[\ -~]{8,63}$ ]]' _ "$pw" && break
+        text="Bitte 8 bis 63 Zeichen, ohne Umlaute und Sonderzeichen wie ß oder €."
+    done
+    hotspot_land || return 0
+    [[ -x /usr/sbin/dnsmasq ]] || command -v dnsmasq >/dev/null || $SUDO apt-get install -y dnsmasq-base \
+        || fehler "dnsmasq-base fehlt und ließ sich nicht installieren. Es wurde kein Hotspot angelegt."
+
+    # WPA2 mit abgeschaltetem PMF, damit sich auch ältere Geräte verbinden können.
+    werte=(connection.interface-name "$dev" 802-11-wireless.ssid "$ssid"
+        connection.autoconnect yes connection.autoconnect-priority 100
+        802-11-wireless.mode ap 802-11-wireless.band bg
+        wifi-sec.key-mgmt wpa-psk wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp
+        wifi-sec.pmf disable wifi-sec.psk "$pw"
+        ipv4.method shared ipv4.addresses "$HOTSPOT_IP/24" ipv6.method ignore)
+    if hotspot_da; then
+        # Ein laufender Hotspot bleibt mit den alten Werten an, bis er neu gestartet wird.
+        neu=0; nm connection modify "$HOTSPOT" "${werte[@]}" || fehler "Der Hotspot konnte nicht geändert werden."
+    else
+        nm connection add type wifi ifname "$dev" con-name "$HOTSPOT" ssid "$ssid" "${werte[@]}" >/dev/null \
+            || fehler "Der Hotspot konnte nicht angelegt werden."
+    fi
+    ok "Hotspot '$ssid' $([[ $neu = 1 ]] && echo angelegt || echo geändert). Er startet ab jetzt bei jedem Neustart."
+    befehl_installieren
+    hotspot_an "$dev"
+}
+
+hotspot_an() {
+    local dev=$1 ssid netz text warten=30
+    ssid=$(hotspot_wert 802-11-wireless.ssid)
+    netz=$(LC_ALL=C nmcli -e no -g GENERAL.CONNECTION device show "$dev" 2>/dev/null) || netz=""
+    text="Hotspot '$ssid' jetzt einschalten?"
+    ! hotspot_aktiv || text="Hotspot jetzt mit den neuen Einstellungen als '$ssid' neu starten? Verbundene Geräte müssen sich neu anmelden."
+    [[ -z "$netz" || "$netz" == "$HOTSPOT" ]] || text+=$'\n\n'"Der Pi trennt sich dabei vom WLAN '$netz'. Internet hat er dann nur noch über Kabel oder einen zweiten WLAN-Adapter."
+    if ssh_ueber "$dev"; then
+        warten=0
+        text+=$'\n\n'"Deine SSH-Verbindung bricht dabei ab. Verbinde dich danach mit dem Hotspot und starte: ssh $(id -un)@$HOTSPOT_IP"
+    fi
+    if ! frage "$text" ja; then info "Das gilt ab dem nächsten Neustart des Pi."; return 0; fi
+    nm radio wifi on || true
+    # Diese Hinweise vor dem Einschalten, falls die Verbindung gleich abbricht.
+    info "Signal K im Hotspot: http://$HOTSPOT_IP:$(sk_port)"
+    info "SSH im Hotspot:      ssh $(id -un)@$HOTSPOT_IP"
+    if nm -w "$warten" connection up "$HOTSPOT" >/dev/null; then
+        if [[ $warten = 0 ]]; then info "Der Hotspot wird eingeschaltet."; else ok "Der Hotspot ist an"; fi
+    else warn "Der Hotspot startet nicht. Details: sudo journalctl -b -u NetworkManager | tail -30"; fi
+}
+
+hotspot_aus() {
+    local dev=$1
+    if ssh_ueber "$dev" && ! frage "Deine SSH-Verbindung läuft über den Hotspot und bricht beim Ausschalten ab. Trotzdem ausschalten?"; then return 0; fi
+    nm connection modify "$HOTSPOT" connection.autoconnect no
+    if hotspot_aktiv; then nm -w 0 connection down "$HOTSPOT" >/dev/null || true; fi
+    ok "Der Hotspot ist aus und bleibt es auch nach einem Neustart. Der Pi verbindet sich wieder mit bekannten WLANs."
+}
+
+hotspot() {
+    voraussetzungen
+    local dev wahl schalten=(an "Einschalten")
+    command -v nmcli >/dev/null && [[ "$(LC_ALL=C nmcli -t -f RUNNING general 2>/dev/null)" == running ]] \
+        || fehler "Der Hotspot braucht NetworkManager. Den gibt es ab Raspberry Pi OS Bookworm."
+    if ! hotspot_da; then hotspot_einrichten; return; fi
+    dev=$(hotspot_wert connection.interface-name)
+    ! hotspot_aktiv || schalten=(aus "Ausschalten")
+    wahl=$(auswahl "WLAN-Hotspot: $(hotspot_status)" "${schalten[0]}" "${schalten[@]}" \
+        aendern "Name und Passwort ändern" loeschen "Löschen") || return 0
+    case "$wahl" in
+        an)       nm connection modify "$HOTSPOT" connection.autoconnect yes; hotspot_an "$dev" ;;
+        aus)      hotspot_aus "$dev" ;;
+        aendern)  hotspot_einrichten ;;
+        loeschen) hotspot_loeschen ;;
+    esac
+}
+
+hotspot_loeschen() {
+    frage "WLAN-Hotspot löschen? Verbindungen über den Hotspot brechen dabei ab." || return 0
+    nm connection delete "$HOTSPOT" >/dev/null && ok "Hotspot gelöscht"
 }
 
 entfernen() {
@@ -726,14 +1031,44 @@ entfernen() {
     if [[ $CONTAINER = 1 ]]; then ohne_block "$QUADLET" >"$t"; schreiben "$QUADLET" "" <"$t"; fi
     rm -f "$t"
     for u in "$CAN_UNIT" "$SCHALTER_UNIT" "$SEATALK_UNIT"; do dienst_entfernen "$u"; done
-    $SUDO rm -f "$MODULES" "$LIB/schalter.sh" "$LIB/seatalk.py"
+    $SUDO rm -f "$MODULES" "$LIB/schalter.sh" "$LIB/seatalk.py" "$BEFEHL"
     ok "Zurückgenommen. Neu starten: sudo reboot"
     info "Unverändert bleiben: Gruppen, installierte Pakete, cmdline.txt (Sicherung daneben) und Signal-K-Verbindungen."
+    # Zuletzt, weil damit die eigene Verbindung abbrechen kann.
+    if hotspot_da; then hotspot_loeschen; fi
 }
+
+menue() {
+    local wahl vorwahl text
+    while :; do
+        voraussetzungen
+        text="Raspberry Pi $PI, Signal K $([[ $CONTAINER = 1 ]] && echo "im Container" || echo "ohne Universal Installer")"
+        text+=$'\n'"Anschlüsse: ${AUSWAHL:-noch nicht eingerichtet}"$'\n'"Hotspot: $(hotspot_status)"
+        vorwahl=pruefen; [[ -n "$AUSWAHL" ]] || vorwahl=einrichten
+        wahl=$(ZURUECK=Beenden auswahl "$text" "$vorwahl" \
+            einrichten "Anschlüsse auswählen und einrichten" \
+            pruefen    "Prüfen und mit Signal K verbinden" \
+            hotspot    "WLAN-Hotspot" \
+            neustart   "Pi neu starten" \
+            entfernen  "Einrichtung zurücknehmen") || return 0
+        if [[ "$wahl" == neustart ]]; then
+            if frage "Pi jetzt neu starten?" ja; then $SUDO reboot; return 0; fi
+            continue
+        fi
+        # In einer Subshell, damit ein Abbruch nur ins Menü zurückführt.
+        set +e; (set -e; "$wahl"); set -e
+        echo; read -r -p "Enter: zurück zum Menü " _ || return 0
+        [[ "$wahl" != entfernen ]] || return 0
+    done
+}
+
+oberflaeche
 
 case "${1:-}" in
     einrichten) einrichten ;;
     pruefen)    pruefen ;;
+    hotspot)    hotspot ;;
     entfernen)  entfernen ;;
+    "")         if [[ -t 0 && -t 1 ]]; then menue; else hilfe; exit 1; fi ;;
     *)          hilfe; exit 1 ;;
 esac

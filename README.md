@@ -13,16 +13,28 @@ Das Skript ist bisher nur mit nachgestellten Geräten getestet, noch nicht auf e
 
 Auf dem Pi als normaler Benutzer ausführen, nicht mit `sudo`:
 
-    bash <(curl -fsSL https://raw.githubusercontent.com/Noetskal/signalk-macarthurhat/main/macarthur-setup.sh) einrichten
-    sudo reboot
+    bash <(curl -fsSL https://raw.githubusercontent.com/Noetskal/signalk-macarthurhat/main/macarthur-setup.sh)
 
-Zuerst fragt das Skript nach den Anschlüssen. Danach zeigt es die Änderung an der Boot-Konfiguration, fragt noch einmal nach und legt Sicherungskopien an. Um die Auswahl später zu ändern, `einrichten` noch einmal ausführen.
+Es öffnet sich ein Menü. Pfeiltasten bewegen die Auswahl, die Leertaste kreuzt an, Enter bestätigt.
 
-Das geht auch ohne angeschlossene Geräte. Nach dem Neustart testen, für die Suche nach Geräten müssen diese Strom haben:
+1. **Anschlüsse auswählen und einrichten:** Das Skript zeigt die Änderung an der Boot-Konfiguration, fragt nach und legt eine Sicherungskopie an. Das geht auch ohne angeschlossene Geräte. Danach startet der Pi neu.
+2. Wieder anmelden und das Menü mit `macarthur-hat` öffnen. Diesen Befehl legt das Skript beim Einrichten an, er funktioniert ohne Internet.
+3. **Prüfen und mit Signal K verbinden:** sucht die angeschlossenen Geräte und legt fehlende Verbindungen in Signal K an. Die Geräte müssen dafür Strom haben.
 
-    bash <(curl -fsSL https://raw.githubusercontent.com/Noetskal/signalk-macarthurhat/main/macarthur-setup.sh) pruefen
+Das Menü lässt sich jederzeit wieder öffnen, um die Auswahl zu ändern. **Einrichtung zurücknehmen** macht alles rückgängig. Unverändert bleiben dabei Gruppen, installierte Pakete, `cmdline.txt` und die Verbindungen in Signal K.
 
-`pruefen` sucht die angeschlossenen Geräte und legt nach Rückfrage die Verbindungen in Signal K an. `entfernen` nimmt die Einrichtung wieder zurück. Unverändert bleiben dabei Gruppen, installierte Pakete, `cmdline.txt` und die Verbindungen in Signal K.
+Ohne Menü geht es mit `macarthur-hat einrichten`, `pruefen`, `hotspot` und `entfernen`. Zum Aktualisieren den ersten Befehl noch einmal ausführen und neu einrichten.
+
+## WLAN-Hotspot
+
+Der Pi kann an Bord ein eigenes WLAN aufbauen. Name und Passwort fragt das Menü ab. Der Hotspot startet danach bei jedem Neustart und lässt sich im Menü aus- und wieder einschalten.
+
+- Signal K im Hotspot: `http://10.42.0.1:3000`
+- SSH im Hotspot: `ssh <Benutzer>@10.42.0.1`
+
+Mit nur einem WLAN-Adapter kann der Pi nicht gleichzeitig im Hotspot und in einem anderen WLAN sein. Internet bekommt er dann über Kabel oder einen zweiten WLAN-Adapter und gibt es an die Geräte im Hotspot weiter. Nach dem Ausschalten verbindet er sich wieder mit bekannten WLANs.
+
+Der Hotspot nutzt 2,4 GHz und WPA2 und braucht NetworkManager, also Raspberry Pi OS ab Bookworm.
 
 ## Was eingerichtet wird
 
