@@ -25,7 +25,7 @@ Das Skript stellt ein paar Fragen und richtet danach alles ein. Pfeiltasten bewe
 | `macarthur-hat einrichten` | Auswahl der Anschlüsse ändern |
 | `macarthur-hat pruefen` | testen und mit Signal K verbinden |
 | `macarthur-hat hotspot` | WLAN-Hotspot einrichten, ein- und ausschalten |
-| `macarthur-hat hotspot aendern` | Name und Passwort ändern |
+| `macarthur-hat hotspot aendern` | Name, Passwort oder Netzwerkport ändern |
 | `macarthur-hat hotspot loeschen` | Hotspot löschen |
 | `macarthur-hat entfernen` | alles zurücknehmen |
 
@@ -45,7 +45,15 @@ Der eingebaute WLAN-Chip kann beides nur auf demselben Kanal. Der Dienst `macart
 - Beide WLANs teilen sich die Geschwindigkeit.
 - Es gibt [Berichte](https://github.com/raspberrypi/bookworm-feedback/issues/220), dass der Pi 5 in diesem Betrieb nach Stunden oder Tagen das andere WLAN verliert. Zuverlässiger ist ein zweiter WLAN-Adapter am USB-Anschluss. Sind mehrere Adapter da, fragt das Skript, welcher den Hotspot aufbaut.
 
-Voraussetzung ist NetworkManager, also Raspberry Pi OS ab Bookworm.
+### Netzwerkport mit zum Hotspot nehmen
+
+Auf Wunsch gehört auch der Netzwerkport des Pi zum Hotspot. Geräte am Kabel, einzeln oder über einen Switch, sind dann im selben Netz wie die Geräte im WLAN und bekommen ihre Adresse vom Pi.
+
+- Der Pi wartet nach dem Einstecken etwa eine Minute. Findet er in dieser Zeit einen Router am Kabel, bleibt der Port außerhalb des Hotspots und der Pi nutzt das Internet des Routers wie gewohnt.
+- Hängt dauerhaft ein Router am Kabel, die Frage mit Nein beantworten. Startet er langsamer als der Pi, erkennt der Pi ihn nicht rechtzeitig und verteilt in dessen Netz falsche Adressen.
+- Ist der Hotspot aus, arbeitet der Port wieder normal.
+
+Voraussetzung für den Hotspot ist NetworkManager, also Raspberry Pi OS ab Bookworm.
 
 ## Was eingerichtet wird
 

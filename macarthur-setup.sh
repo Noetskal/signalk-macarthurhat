@@ -1027,9 +1027,10 @@ hotspot_status() {
 hotspot_programm() {
     cat <<'EOF'
 #!/bin/sh
-# Hotspot auf ap0 neben dem normalen WLAN. Aufruf: hotspot.sh <WLAN-Adapter>
+# Hotspot auf ap0 neben dem normalen WLAN.
+# Aufruf: hotspot.sh <WLAN-Adapter> [<Netzwerkport, der mit ins Hotspot-Netz soll>]
 export LC_ALL=C
-wlan=$1 name=macarthur-hotspot kanal="" gemeldet=""
+wlan=$1 port=${2:-} name=macarthur-hotspot kanal="" gemeldet="" ruhe=0 router=0
 
 melden() { [ "$1" = "$gemeldet" ] || echo "$1"; gemeldet=$1; }
 
@@ -1046,7 +1047,26 @@ adapter_anlegen() {
     kanal=""
 }
 
+# Nimmt den Netzwerkport erst ins Hotspot-Netz, wenn das Kabel steckt und etwa eine
+# Minute lang kein Router Internet darüber angeboten hat. Sonst würde der Pi im
+# Netz des Routers als zweiter DHCP-Server stören.
+port_pruefen() {
+    [ -n "$port" ] || return 0
+    if [ "$(cat "${SYS:-/sys}/class/net/$port/carrier" 2>/dev/null)" != 1 ]; then ruhe=0 router=0; return 0; fi
+    [ "$(nmcli -g GENERAL.STATE connection show macarthur-lan)" != activated ] || return 0
+    if [ -n "$(ip route show default dev "$port")" ]; then
+        [ $router = 1 ] || echo "Am Netzwerkport hängt ein Router, er bleibt außerhalb des Hotspots"
+        ruhe=0 router=1; return 0
+    fi
+    router=0 ruhe=$((ruhe + 1))
+    [ $ruhe -ge 6 ] || return 0
+    ruhe=0
+    if nmcli -w 20 connection up macarthur-lan >/dev/null; then echo "Der Netzwerkport gehört jetzt zum Hotspot"
+    else echo "Der Netzwerkport ließ sich nicht zum Hotspot hinzufügen"; fi
+}
+
 while :; do
+    port_pruefen
     if [ ! -e "${SYS:-/sys}/class/net/ap0" ] && ! adapter_anlegen; then
         melden "Der zweite WLAN-Adapter ap0 lässt sich nicht anlegen"
         sleep 30; continue
@@ -1079,6 +1099,7 @@ done
 EOF
 }
 
+# hotspot_dienst <WLAN-Adapter> [<Netzwerkport>]
 hotspot_dienst() {
     cat <<EOF
 [Unit]
@@ -1087,8 +1108,10 @@ After=NetworkManager.service
 Wants=NetworkManager.service
 
 [Service]
-ExecStart=/bin/sh $LIB/hotspot.sh $1
+ExecStart=/bin/sh $LIB/hotspot.sh $*
 ExecStopPost=-/usr/bin/nmcli connection down $HOTSPOT
+ExecStopPost=-/usr/bin/nmcli connection down macarthur-lan
+ExecStopPost=-/usr/bin/nmcli connection down macarthur-bruecke
 ExecStopPost=-/usr/sbin/iw dev ap0 del
 Restart=always
 RestartSec=10
@@ -1098,7 +1121,11 @@ WantedBy=multi-user.target
 EOF
 }
 
-# Fragt Adapter, Name, Passwort und Land ab. Ergebnis in H_DEV, H_SSID, H_PW, H_LAND.
+netzwerkport() { LC_ALL=C nmcli -t -f DEVICE,TYPE device 2>/dev/null | sed -n 's/:ethernet$//p' | head -1; }
+port_dabei()   { grep -qs "hotspot.sh [^ ]* [^ ]" "$HOTSPOT_UNIT"; }
+
+# Fragt Adapter, Name, Passwort, Netzwerkport und Land ab.
+# Ergebnis in H_DEV, H_SSID, H_PW (leer: bisheriges behalten), H_PORT, H_LAND.
 hotspot_fragen() {
     local text a adapter=() vorgabe
     while IFS= read -r a; do [[ -z "$a" ]] || adapter+=("$a" "$a"); done < <(wlan_adapter)
@@ -1116,12 +1143,19 @@ hotspot_fragen() {
         text="Bitte höchstens 32 Zeichen. Umlaute zählen doppelt."
     done
     text="Passwort des Hotspots"$'\n'"Mindestens 8 Zeichen, ohne Umlaute."; H_PW=""
+    ! hotspot_da || text+=" Leer lassen, um das bisherige zu behalten."
     while :; do
         eingabe "$text" "$H_PW" geheim || return 1
         H_PW=$ANTWORT
+        if [[ -z "$H_PW" ]] && hotspot_da; then break; fi
         LC_ALL=C bash -c '[[ $1 =~ ^[\ -~]{8,63}$ ]]' _ "$H_PW" && break
         text="Bitte 8 bis 63 Zeichen, ohne Umlaute und Zeichen wie ß oder €."
     done
+    H_PORT=$(netzwerkport)
+    if [[ -n "$H_PORT" ]]; then
+        a=""; ! port_dabei || a=ja
+        frage "Soll der Netzwerkport des Pi mit zum Hotspot gehören?"$'\n'"Dann sind Geräte am Kabel im selben Netz wie die im Hotspot. Hängt am Kabel ein Router, wähle Nein." $a || H_PORT=""
+    fi
     # Ohne WLAN-Land sperrt Raspberry Pi OS das WLAN.
     H_LAND=""
     if command -v raspi-config >/dev/null && [[ -z "$($SUDO raspi-config nonint get_wifi_country 2>/dev/null)" ]]; then
@@ -1131,25 +1165,48 @@ hotspot_fragen() {
     fi
 }
 
+profile_loeschen() {
+    local c
+    for c in "$HOTSPOT" macarthur-lan macarthur-bruecke macarthur-kabel; do
+        ! nmcli -g connection.uuid connection show "$c" >/dev/null 2>&1 || nm connection delete "$c" >/dev/null
+    done
+}
+
 hotspot_schreiben() {
-    local werte i
+    local netz i
     if [[ -n "$H_LAND" ]]; then
         $SUDO raspi-config nonint do_wifi_country "$H_LAND" || fehler "Das Land '$H_LAND' wurde nicht angenommen."
     fi
     [[ -x /usr/sbin/iw && ( -x /usr/sbin/dnsmasq || -n "${TESTLAUF:-}" ) ]] || $SUDO apt-get install -y iw dnsmasq-base \
         || fehler "iw oder dnsmasq-base fehlt und ließ sich nicht installieren."
-    # WPA2 mit abgeschaltetem PMF, damit sich auch ältere Geräte verbinden können.
+    if [[ -z "$H_PW" ]]; then
+        H_PW=$(nm -s -e no -g 802-11-wireless-security.psk connection show "$HOTSPOT") || fehler "Das bisherige Passwort ließ sich nicht lesen."
+    fi
+    # Nicht mittendrin aufhören, wenn dabei die SSH-Verbindung über den Hotspot abbricht.
+    trap '' HUP
+    profile_loeschen
+    # Die Adresse liegt am Hotspot selbst oder, mit Netzwerkport, an einer Brücke für beide.
     # Den Start übernimmt der Dienst, deshalb kein autoconnect.
-    werte=(connection.interface-name ap0 802-11-wireless.ssid "$H_SSID" connection.autoconnect no
-        802-11-wireless.mode ap 802-11-wireless.band bg 802-11-wireless.channel 6
-        wifi-sec.key-mgmt wpa-psk wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp
-        wifi-sec.pmf disable wifi-sec.psk "$H_PW"
-        ipv4.method shared ipv4.addresses "$HOTSPOT_IP/24" ipv6.method ignore)
-    if [[ -n "$(hotspot_wert connection.uuid)" ]]; then nm connection modify "$HOTSPOT" "${werte[@]}" || fehler "Der Hotspot konnte nicht geändert werden."
-    else nm connection add type wifi ifname ap0 con-name "$HOTSPOT" ssid "$H_SSID" "${werte[@]}" >/dev/null || fehler "Der Hotspot konnte nicht angelegt werden."; fi
+    netz=(ipv4.method shared ipv4.addresses "$HOTSPOT_IP/24" ipv6.method ignore)
+    if [[ -n "$H_PORT" ]]; then
+        nm connection add type bridge ifname br-hat con-name macarthur-bruecke connection.autoconnect no \
+            bridge.stp no "${netz[@]}" >/dev/null || fehler "Die Netzwerkbrücke konnte nicht angelegt werden."
+        netz=(connection.master br-hat connection.slave-type bridge)
+        nm connection add type ethernet ifname "$H_PORT" con-name macarthur-lan connection.autoconnect no \
+            "${netz[@]}" >/dev/null || fehler "Der Netzwerkport konnte nicht eingerichtet werden."
+        # NetworkManager legt kein Standardprofil für den Port an, sobald es ein anderes gibt.
+        # Ohne dieses hier bekäme der Pi an einem Router keine Verbindung mehr.
+        nm connection add type ethernet ifname "$H_PORT" con-name macarthur-kabel connection.autoconnect yes \
+            connection.autoconnect-priority -10 ipv4.method auto >/dev/null || fehler "Der Netzwerkport konnte nicht eingerichtet werden."
+    fi
+    # WPA2 mit abgeschaltetem PMF, damit sich auch ältere Geräte verbinden können.
+    nm connection add type wifi ifname ap0 con-name "$HOTSPOT" ssid "$H_SSID" connection.autoconnect no \
+        802-11-wireless.mode ap 802-11-wireless.band bg 802-11-wireless.channel 6 \
+        wifi-sec.key-mgmt wpa-psk wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp \
+        wifi-sec.pmf disable wifi-sec.psk "$H_PW" "${netz[@]}" >/dev/null || fehler "Der Hotspot konnte nicht angelegt werden."
     nm radio wifi on || true
     hotspot_programm | schreiben "$LIB/hotspot.sh" "$SUDO"
-    hotspot_dienst "$H_DEV" | dienst "$HOTSPOT_UNIT"
+    hotspot_dienst "$H_DEV" ${H_PORT:+"$H_PORT"} | dienst "$HOTSPOT_UNIT"
     $SUDO systemctl restart macarthur-hotspot
     # Bis zu 40 Sekunden auf den Start warten.
     for ((i = 0; i < 20; i++)); do
@@ -1164,7 +1221,10 @@ hotspot_adressen() {
     info "SSH im Hotspot: ssh $(id -un)@$HOTSPOT_IP"
 }
 
-hotspot_anlegen() { lauf "WLAN-Hotspot '$H_SSID' einrichten" hotspot_schreiben || return 1; hotspot_adressen; }
+hotspot_anlegen() { lauf "WLAN-Hotspot '$H_SSID' einrichten" hotspot_schreiben || return 1
+    hotspot_adressen
+    [[ -z "$H_PORT" ]] || info "Geräte am Netzwerkport kommen etwa eine Minute nach dem Einstecken ins Hotspot-Netz."
+}
 
 hotspot_aendern() {
     # Bricht mit dem Hotspot auch diese Sitzung ab?
@@ -1182,7 +1242,7 @@ hotspot_aendern() {
 hotspot_loeschen() {
     dienst_entfernen "$HOTSPOT_UNIT"
     $SUDO rm -f "$LIB/hotspot.sh"
-    nm connection delete "$HOTSPOT" >/dev/null || true
+    profile_loeschen
 }
 
 hotspot() {
@@ -1200,7 +1260,8 @@ hotspot() {
         if systemctl is-enabled --quiet macarthur-hotspot; then
             if frage "Hotspot ausschalten?"; then hotspot_aendern aus; fi
         elif frage "Hotspot einschalten?" ja; then hotspot_aendern an; fi
-        info "Name und Passwort ändern: $(start) hotspot aendern"
+        info "Netzwerkport im Hotspot: $(port_dabei && echo ja || echo nein)"
+        info "Name, Passwort oder Netzwerkport ändern: $(start) hotspot aendern"
         info "Löschen: $(start) hotspot loeschen"
     fi
     ende "Fertig"
