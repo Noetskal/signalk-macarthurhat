@@ -26,10 +26,12 @@ Das Skript stellt ein paar Fragen und richtet danach alles ein. Pfeiltasten bewe
 | `macarthur-hat pruefen` | testen und mit Signal K verbinden |
 | `macarthur-hat hotspot` | WLAN-Hotspot einrichten, ein- und ausschalten |
 | `macarthur-hat hotspot aendern` | Name, Passwort oder Netzwerkport ändern |
+| `macarthur-hat hotspot netzwerkport` | nur den Netzwerkport zum Hotspot nehmen oder herausnehmen |
 | `macarthur-hat hotspot loeschen` | Hotspot löschen |
+| `macarthur-hat aktualisieren` | neueste Version des Skripts von GitHub holen |
 | `macarthur-hat entfernen` | alles zurücknehmen |
 
-Nach `entfernen` bleiben Gruppen, installierte Pakete, `cmdline.txt` und die Verbindungen in Signal K unverändert. Zum Aktualisieren den ersten Befehl mit `einrichten` am Ende noch einmal ausführen.
+Nach `entfernen` bleiben Gruppen, installierte Pakete, `cmdline.txt` und die Verbindungen in Signal K unverändert. Der Befehl `macarthur-hat` ist eine Kopie auf dem Pi und aktualisiert sich nicht von selbst. Fehlt `aktualisieren` noch, den ersten Befehl mit `einrichten` am Ende noch einmal ausführen.
 
 ## WLAN-Hotspot
 
