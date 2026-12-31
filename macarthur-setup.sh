@@ -1236,14 +1236,15 @@ profile_loeschen() {
     done
 }
 
-# Namen des Pi im Hotspot. Viele Geräte finden .local-Namen nicht über mDNS, fragen aber
+# Der Pi soll in jedem Netz unter <name>.local erreichbar sein. In fremden Netzen antwortet er
+# per mDNS (avahi). Manche Geräte finden solche Namen damit nicht, fragen im Hotspot aber auch
 # den Namensserver des Hotspots. Den startet NetworkManager mit den Dateien in diesem Ordner.
 hotspot_name() { uname -n | tr '[:upper:]' '[:lower:]' | sed 's/\..*//'; }
 hotspot_dns() {
     local n; n=$(hotspot_name)
-    printf 'address=/%s/%s\n' "$n.local" "$HOTSPOT_IP" "$n.lan" "$HOTSPOT_IP"
+    printf 'address=/%s/%s\n' "$n.local" "$HOTSPOT_IP"
     # Fragen nach IPv6-Adressen selbst beantworten, sonst halten manche Geräte den Namen für unbekannt.
-    printf 'local=/%s/\n' "$n.local" "$n.lan"
+    printf 'local=/%s/\n' "$n.local"
 }
 
 hotspot_schreiben() {
@@ -1304,7 +1305,7 @@ hotspot_schreiben() {
 
 hotspot_adressen() {
     info "Signal K im Hotspot: http://$HOTSPOT_IP:$(sk_port)"
-    info "Oder mit Namen: http://$(hotspot_name).lan:$(sk_port)"
+    info "Oder wie in anderen Netzen: http://$(hotspot_name).local:$(sk_port)"
     info "SSH im Hotspot: ssh $(id -un)@$HOTSPOT_IP"
 }
 
