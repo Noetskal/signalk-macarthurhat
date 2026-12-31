@@ -27,6 +27,7 @@ HOTSPOT_IP=10.42.0.1
 HOTSPOT_UNIT="$ETC/systemd/system/macarthur-hotspot.service"
 BEFEHL="${BEFEHL:-/usr/local/bin/macarthur-hat}"
 QUELLE="${QUELLE:-https://raw.githubusercontent.com/Noetskal/signalk-macarthurhat/main/macarthur-setup.sh}"
+STAND="${STAND:-https://api.github.com/repos/Noetskal/signalk-macarthurhat/commits/main}"
 
 # AUSWAHL enthält die gewählten Anschlüsse mit den Namen aus auswahl_fragen.
 STANDARD="ais nmea0183 nmea2000 1wire i2c"
@@ -681,11 +682,20 @@ aenderung_bestaetigen() {
 }
 
 # Legt das Skript als Befehl macarthur-hat ab, damit es an Bord ohne Internet startet.
+# GitHub liefert die Datei unter main noch bis zu fünf Minuten nach einer Änderung in der
+# alten Fassung aus. Deshalb erst den neuesten Stand erfragen und genau diesen laden.
+neueste_holen() {
+    local stand
+    stand=$(curl -fsSL -m 20 -H "Accept: application/vnd.github.sha" "$STAND") || return 1
+    [[ "$stand" =~ ^[0-9a-f]{40}$ ]] || return 1
+    curl -fsSL -m 20 "${QUELLE/\/main\//\/$stand\/}" -o "$1"
+}
+
 befehl_installieren() {
     local t
     [[ ! "$0" -ef "$BEFEHL" ]] || return 0
     t=$(mktemp)
-    if [[ -f "$0" ]]; then cp "$0" "$t"; else curl -fsSL -m 20 "$QUELLE" -o "$t" || true; fi
+    if [[ -f "$0" ]]; then cp "$0" "$t"; else neueste_holen "$t" || curl -fsSL -m 20 "$QUELLE" -o "$t" || true; fi
     if [[ -s "$t" ]] && bash -n "$t" 2>/dev/null; then
         $SUDO install -D -m 0755 "$t" "$BEFEHL"
         ok "Ab jetzt startest du das Skript mit: $(basename "$BEFEHL")"
@@ -697,7 +707,7 @@ befehl_installieren() {
 aktualisieren() {
     voraussetzungen
     local t; t=$(mktemp)
-    if ! curl -fsSL -m 20 "$QUELLE" -o "$t" || [[ ! -s "$t" ]] || ! bash -n "$t" 2>/dev/null; then
+    if ! neueste_holen "$t" || [[ ! -s "$t" ]] || ! bash -n "$t" 2>/dev/null; then
         rm -f "$t"; fehler "Die neueste Version ließ sich nicht laden. Hat der Pi Internet?"
     fi
     if cmp -s "$t" "$BEFEHL"; then ok "$(basename "$BEFEHL") ist schon auf dem neuesten Stand"
