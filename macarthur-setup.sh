@@ -25,6 +25,7 @@ SEATALK_PORT=10141
 HOTSPOT=macarthur-hotspot
 HOTSPOT_IP=10.42.0.1
 HOTSPOT_UNIT="$ETC/systemd/system/macarthur-hotspot.service"
+HOTSPOT_DNS="$ETC/NetworkManager/dnsmasq-shared.d/macarthur-hat.conf"
 BEFEHL="${BEFEHL:-/usr/local/bin/macarthur-hat}"
 QUELLE="${QUELLE:-https://raw.githubusercontent.com/Noetskal/signalk-macarthurhat/main/macarthur-setup.sh}"
 STAND="${STAND:-https://api.github.com/repos/Noetskal/signalk-macarthurhat/commits/main}"
@@ -1235,6 +1236,16 @@ profile_loeschen() {
     done
 }
 
+# Namen des Pi im Hotspot. Viele Geräte finden .local-Namen nicht über mDNS, fragen aber
+# den Namensserver des Hotspots. Den startet NetworkManager mit den Dateien in diesem Ordner.
+hotspot_name() { uname -n | tr '[:upper:]' '[:lower:]' | sed 's/\..*//'; }
+hotspot_dns() {
+    local n; n=$(hotspot_name)
+    printf 'address=/%s/%s\n' "$n.local" "$HOTSPOT_IP" "$n.lan" "$HOTSPOT_IP"
+    # Fragen nach IPv6-Adressen selbst beantworten, sonst halten manche Geräte den Namen für unbekannt.
+    printf 'local=/%s/\n' "$n.local" "$n.lan"
+}
+
 hotspot_schreiben() {
     local netz i uuid ap=ap0 H_PLATZ=""
     if (( $(wlan_adapter | wc -l) > 1 )); then H_PLATZ=$(adapter_platz "$H_DEV"); fi
@@ -1277,6 +1288,9 @@ hotspot_schreiben() {
         done < <(LC_ALL=C nmcli -g UUID,TYPE,NAME connection show | sed -n '/:macarthur-hotspot$/d;s/:802-11-wireless:.*//p')
     fi
     nm radio wifi on || true
+    # Eine Sicherungskopie in diesem Ordner würde mitgelesen.
+    $SUDO rm -f "$HOTSPOT_DNS"
+    hotspot_dns | schreiben "$HOTSPOT_DNS" "$SUDO"
     hotspot_programm | schreiben "$LIB/hotspot.sh" "$SUDO"
     hotspot_dienst "$H_DEV" ${H_PORT:+"$H_PORT"} | dienst "$HOTSPOT_UNIT"
     $SUDO systemctl restart macarthur-hotspot
@@ -1290,6 +1304,7 @@ hotspot_schreiben() {
 
 hotspot_adressen() {
     info "Signal K im Hotspot: http://$HOTSPOT_IP:$(sk_port)"
+    info "Oder mit Namen: http://$(hotspot_name).lan:$(sk_port)"
     info "SSH im Hotspot: ssh $(id -un)@$HOTSPOT_IP"
 }
 
@@ -1324,7 +1339,7 @@ hotspot_aendern() {
 
 hotspot_loeschen() {
     dienst_entfernen "$HOTSPOT_UNIT"
-    $SUDO rm -f "$LIB/hotspot.sh"
+    $SUDO rm -f "$LIB/hotspot.sh" "$HOTSPOT_DNS"
     profile_loeschen
 }
 
