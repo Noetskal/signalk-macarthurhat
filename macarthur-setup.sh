@@ -26,7 +26,7 @@ HOTSPOT=macarthur-hotspot
 HOTSPOT_IP=10.42.0.1
 HOTSPOT_UNIT="$ETC/systemd/system/macarthur-hotspot.service"
 BEFEHL="${BEFEHL:-/usr/local/bin/macarthur-hat}"
-QUELLE=https://raw.githubusercontent.com/Noetskal/signalk-macarthurhat/main/macarthur-setup.sh
+QUELLE="${QUELLE:-https://raw.githubusercontent.com/Noetskal/signalk-macarthurhat/main/macarthur-setup.sh}"
 
 # AUSWAHL enthält die gewählten Anschlüsse mit den Namen aus auswahl_fragen.
 STANDARD="ais nmea0183 nmea2000 1wire i2c"
@@ -49,7 +49,8 @@ Einzelne Schritte:
   $(start) einrichten   Anschlüsse auswählen und einschalten
   $(start) pruefen      testen, Signal-K-Verbindungen anlegen
   $(start) hotspot      WLAN-Hotspot einrichten, ein- und ausschalten
-                 (dazu: hotspot aendern, hotspot loeschen)
+                 (dazu: hotspot aendern, hotspot netzwerkport, hotspot loeschen)
+  $(start) aktualisieren  neueste Version des Skripts von GitHub holen
   $(start) entfernen    alles wieder zurücknehmen
 
 Als normaler Benutzer starten, nicht mit sudo. Das Skript fragt vor jeder
@@ -692,6 +693,18 @@ befehl_installieren() {
     rm -f "$t"
 }
 
+# Der Befehl ist eine Kopie auf dem Pi und bleibt sonst auf dem alten Stand.
+aktualisieren() {
+    voraussetzungen
+    local t; t=$(mktemp)
+    if ! curl -fsSL -m 20 "$QUELLE" -o "$t" || [[ ! -s "$t" ]] || ! bash -n "$t" 2>/dev/null; then
+        rm -f "$t"; fehler "Die neueste Version ließ sich nicht laden. Hat der Pi Internet?"
+    fi
+    if cmp -s "$t" "$BEFEHL"; then ok "$(basename "$BEFEHL") ist schon auf dem neuesten Stand"
+    else $SUDO install -D -m 0755 "$t" "$BEFEHL"; ok "$(basename "$BEFEHL") ist aktualisiert"; fi
+    rm -f "$t"
+}
+
 dienste_einrichten() {
     if ! hat nmea2000; then dienst_entfernen "$CAN_UNIT"
     elif grep -qsE '^Name=can(0|\*)' "$ETC"/systemd/network/*.network; then ok "can0 wird schon von systemd-networkd gestartet"
@@ -1124,6 +1137,15 @@ EOF
 netzwerkport() { LC_ALL=C nmcli -t -f DEVICE,TYPE device 2>/dev/null | sed -n 's/:ethernet$//p' | head -1; }
 port_dabei()   { grep -qs "hotspot.sh [^ ]* [^ ]" "$HOTSPOT_UNIT"; }
 
+# Ergebnis in H_PORT, leer: gehört nicht zum Hotspot.
+port_fragen() {
+    local a=""
+    H_PORT=$(netzwerkport)
+    if [[ -z "$H_PORT" ]]; then info "Kein Netzwerkport gefunden, der Hotspot läuft nur über WLAN."; return 0; fi
+    ! port_dabei || a=ja
+    frage "Soll der Netzwerkport des Pi mit zum Hotspot gehören?"$'\n'"Dann sind Geräte am Kabel im selben Netz wie die im Hotspot. Hängt am Kabel ein Router, wähle Nein." $a || H_PORT=""
+}
+
 # Fragt Adapter, Name, Passwort, Netzwerkport und Land ab.
 # Ergebnis in H_DEV, H_SSID, H_PW (leer: bisheriges behalten), H_PORT, H_LAND.
 hotspot_fragen() {
@@ -1151,11 +1173,7 @@ hotspot_fragen() {
         LC_ALL=C bash -c '[[ $1 =~ ^[\ -~]{8,63}$ ]]' _ "$H_PW" && break
         text="Bitte 8 bis 63 Zeichen, ohne Umlaute und Zeichen wie ß oder €."
     done
-    H_PORT=$(netzwerkport)
-    if [[ -n "$H_PORT" ]]; then
-        a=""; ! port_dabei || a=ja
-        frage "Soll der Netzwerkport des Pi mit zum Hotspot gehören?"$'\n'"Dann sind Geräte am Kabel im selben Netz wie die im Hotspot. Hängt am Kabel ein Router, wähle Nein." $a || H_PORT=""
-    fi
+    port_fragen
     # Ohne WLAN-Land sperrt Raspberry Pi OS das WLAN.
     H_LAND=""
     if command -v raspi-config >/dev/null && [[ -z "$($SUDO raspi-config nonint get_wifi_country 2>/dev/null)" ]]; then
@@ -1235,6 +1253,14 @@ hotspot_aendern() {
         an)       $SUDO systemctl enable --now macarthur-hotspot; ok "Der Hotspot wird eingeschaltet"; hotspot_adressen ;;
         aus)      $SUDO systemctl disable --now macarthur-hotspot; ok "Der Hotspot ist aus, auch nach einem Neustart" ;;
         aendern)  if hotspot_fragen; then hotspot_anlegen; fi ;;
+        netzwerkport)
+            # Alles andere bleibt, wie es ist.
+            H_DEV=$(sed -n 's/^ExecStart=.*hotspot\.sh \([^ ]*\).*/\1/p' "$HOTSPOT_UNIT")
+            H_SSID=$(hotspot_wert 802-11-wireless.ssid); H_PW=""; H_LAND=""
+            if [[ -z "$(netzwerkport)" ]]; then warn "Kein Netzwerkport gefunden, es bleibt, wie es ist."; return 0; fi
+            port_fragen
+            if [[ "$([[ -n "$H_PORT" ]] && echo ja)" == "$(port_dabei && echo ja)" ]]; then ok "Es bleibt, wie es ist"
+            else hotspot_anlegen; fi ;;
         loeschen) hotspot_loeschen; ok "Hotspot gelöscht" ;;
     esac
 }
@@ -1261,7 +1287,8 @@ hotspot() {
             if frage "Hotspot ausschalten?"; then hotspot_aendern aus; fi
         elif frage "Hotspot einschalten?" ja; then hotspot_aendern an; fi
         info "Netzwerkport im Hotspot: $(port_dabei && echo ja || echo nein)"
-        info "Name, Passwort oder Netzwerkport ändern: $(start) hotspot aendern"
+        info "Netzwerkport ändern: $(start) hotspot netzwerkport"
+        info "Name oder Passwort ändern: $(start) hotspot aendern"
         info "Löschen: $(start) hotspot loeschen"
     fi
     ende "Fertig"
@@ -1287,7 +1314,8 @@ oberflaeche
 case "${1:-}" in
     einrichten) einrichten ;;
     pruefen)    pruefen ;;
-    hotspot)    case "${2:-}" in ""|aendern|loeschen) hotspot "${2:-}" ;; *) hilfe; exit 1 ;; esac ;;
+    hotspot)    case "${2:-}" in ""|aendern|netzwerkport|loeschen) hotspot "${2:-}" ;; *) hilfe; exit 1 ;; esac ;;
+    aktualisieren) aktualisieren ;;
     entfernen)  entfernen ;;
     "")         # Beim ersten Mal einrichten, danach prüfen.
                 [[ -t 0 && -t 1 ]] || { hilfe; exit 1; }
