@@ -37,15 +37,19 @@ Nach `entfernen` bleiben Gruppen, installierte Pakete, `cmdline.txt` und die Ver
 
 Der Pi kann ein eigenes WLAN aufbauen und gleichzeitig mit einem anderen WLAN verbunden bleiben. Geräte im Hotspot nutzen dessen Internet mit.
 
+**Empfohlen ist dafür ein zweiter WLAN-Adapter am USB-Anschluss.** Einer baut dann nur den Hotspot auf, der andere verbindet sich mit dem normalen WLAN. Beide stören sich nicht und brauchen keinen gemeinsamen Kanal. Adapter einstecken, `macarthur-hat hotspot aendern` starten und den eingebauten Adapter für den Hotspot wählen. Der USB-Adapter muss dann nur normale WLAN-Verbindungen können, sein Treiber sollte im Linux-Kernel enthalten sein.
+
 - Signal K im Hotspot: `http://10.42.0.1:3000`
 - SSH im Hotspot: `ssh <Benutzer>@10.42.0.1`
 
-Der eingebaute WLAN-Chip kann beides nur auf demselben Kanal. Der Dienst `macarthur-hotspot` legt dafür den zweiten Adapter `ap0` an und stellt den Hotspot immer auf den Kanal des anderen WLANs ein. Daraus folgt:
+### Mit nur einem Adapter
+
+Das funktioniert nicht zuverlässig, das normale WLAN kann ausfallen. Der eingebaute WLAN-Chip kann beides nur auf demselben Kanal. Der Dienst `macarthur-hotspot` legt dafür den zweiten Adapter `ap0` an und stellt den Hotspot immer auf den Kanal des anderen WLANs ein. Daraus folgt:
 
 - Wechselt das andere WLAN den Kanal, startet der Hotspot kurz neu.
 - Ist das andere WLAN im 5-GHz-Band, läuft auch der Hotspot dort. Auf den Kanälen 52 bis 144 darf der Pi keinen Hotspot aufbauen. Abhilfe: im Router einen Kanal von 36 bis 48 oder 2,4 GHz einstellen.
 - Beide WLANs teilen sich die Geschwindigkeit.
-- Es gibt [Berichte](https://github.com/raspberrypi/bookworm-feedback/issues/220), dass der Pi 5 in diesem Betrieb nach Stunden oder Tagen das andere WLAN verliert. Zuverlässiger ist ein zweiter WLAN-Adapter am USB-Anschluss. Sind mehrere Adapter da, fragt das Skript, welcher den Hotspot aufbaut.
+- Es gibt [Berichte](https://github.com/raspberrypi/bookworm-feedback/issues/220), dass der Pi 5 in diesem Betrieb nach Stunden oder Tagen das andere WLAN verliert.
 
 ### Netzwerkport mit zum Hotspot nehmen
 
