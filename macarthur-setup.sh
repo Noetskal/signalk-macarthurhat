@@ -1021,6 +1021,7 @@ pruefen() {
 # Der WLAN-Chip des Pi kann beides gleichzeitig, aber nur auf demselben Kanal.
 # Der Hotspot läuft deshalb auf einem zweiten, virtuellen Adapter (ap0), und ein
 # kleiner Dienst stellt ihn immer auf den Kanal des normalen WLANs ein.
+# Zuverlässiger ist ein zweiter WLAN-Adapter: Dann gehört einer allein dem Hotspot.
 
 nm()            { LC_ALL=C.UTF-8 $SUDO nmcli "$@"; }
 hotspot_wert()  { LC_ALL=C.UTF-8 nmcli -e no -g "$1" connection show "$HOTSPOT" 2>/dev/null; }
@@ -1030,6 +1031,9 @@ hotspot_moeglich() {
     command -v nmcli >/dev/null && [[ "$(LC_ALL=C nmcli -t -f RUNNING general 2>/dev/null)" == running ]] && [[ -n "$(wlan_adapter)" ]]
 }
 wlan_adapter()  { LC_ALL=C nmcli -t -f DEVICE,TYPE device 2>/dev/null | sed -n 's/:wifi$//p' | grep -vx ap0 || true; }
+# Steckplatz eines Adapters. Er bleibt gleich, auch wenn wlan0 und wlan1 beim Start tauschen.
+adapter_platz() { readlink -f "${SYS:-/sys}/class/net/$1/device" 2>/dev/null || true; }
+adapter_art()   { if [[ "$(adapter_platz "$1")" == */usb[0-9]* ]]; then echo USB; else echo eingebaut; fi; }
 hotspot_status() {
     local ssid; ssid=$(hotspot_wert 802-11-wireless.ssid)
     if hotspot_aktiv; then echo "'$ssid' ist an"
@@ -1042,6 +1046,7 @@ hotspot_programm() {
 #!/bin/sh
 # Hotspot auf ap0 neben dem normalen WLAN.
 # Aufruf: hotspot.sh <WLAN-Adapter> [<Netzwerkport, der mit ins Hotspot-Netz soll>]
+# Ist PLATZ gesetzt, gehört der Adapter an diesem Steckplatz allein dem Hotspot.
 export LC_ALL=C
 wlan=$1 port=${2:-} name=macarthur-hotspot kanal="" gemeldet="" ruhe=0 router=0
 
@@ -1077,6 +1082,30 @@ port_pruefen() {
     if nmcli -w 20 connection up macarthur-lan >/dev/null; then echo "Der Netzwerkport gehört jetzt zum Hotspot"
     else echo "Der Netzwerkport ließ sich nicht zum Hotspot hinzufügen"; fi
 }
+
+# Findet den Adapter am Steckplatz, er kann nach jedem Start anders heißen.
+eigener_adapter() {
+    for g in "${SYS:-/sys}"/class/net/*; do
+        if [ -e "$g/phy80211" ] && [ "$(readlink -f "$g/device")" = "$PLATZ" ]; then wlan=${g##*/}; return 0; fi
+    done
+    return 1
+}
+
+if [ -n "${PLATZ:-}" ]; then
+    iw dev ap0 del 2>/dev/null
+    bereit=""
+    while :; do
+        port_pruefen
+        if ! eigener_adapter; then melden "Der WLAN-Adapter für den Hotspot fehlt"; bereit=""
+        elif [ "$bereit" != "$wlan" ] || [ "$(nmcli -g GENERAL.STATE connection show "$name")" != activated ]; then
+            # Kein anderes gespeichertes WLAN auf diesem Adapter.
+            nmcli device set "$wlan" autoconnect no managed yes
+            if nmcli -w 30 connection up "$name" ifname "$wlan" >/dev/null; then bereit=$wlan; melden "Der Hotspot läuft auf $wlan"
+            else bereit=""; melden "Der Hotspot startet nicht auf $wlan"; sleep 20; fi
+        fi
+        sleep "${PAUSE:-10}"
+    done
+fi
 
 while :; do
     port_pruefen
@@ -1121,7 +1150,9 @@ After=NetworkManager.service
 Wants=NetworkManager.service
 
 [Service]
-ExecStart=/bin/sh $LIB/hotspot.sh $*
+${H_PLATZ:+Environment=PLATZ=$H_PLATZ
+ExecStopPost=-/usr/bin/nmcli device set $1 autoconnect yes
+}ExecStart=/bin/sh $LIB/hotspot.sh $*
 ExecStopPost=-/usr/bin/nmcli connection down $HOTSPOT
 ExecStopPost=-/usr/bin/nmcli connection down macarthur-lan
 ExecStopPost=-/usr/bin/nmcli connection down macarthur-bruecke
@@ -1150,10 +1181,14 @@ port_fragen() {
 # Ergebnis in H_DEV, H_SSID, H_PW (leer: bisheriges behalten), H_PORT, H_LAND.
 hotspot_fragen() {
     local text a adapter=() vorgabe
-    while IFS= read -r a; do [[ -z "$a" ]] || adapter+=("$a" "$a"); done < <(wlan_adapter)
+    # Der eingebaute Adapter zuerst, er ist die Vorgabe für den Hotspot.
+    while IFS= read -r a; do
+        if [[ -z "$a" ]]; then continue; fi
+        if [[ $(adapter_art "$a") == USB ]]; then adapter+=("$a" "$a (USB)"); else adapter=("$a" "$a (eingebaut)" "${adapter[@]}"); fi
+    done < <(wlan_adapter)
     H_DEV=${adapter[0]}
     if (( ${#adapter[@]} > 2 )); then
-        liste eine "Welcher WLAN-Adapter soll den Hotspot aufbauen?"$'\n'"wlan0 ist meist der eingebaute." "$H_DEV" "${adapter[@]}" || return 1
+        liste eine "Welcher WLAN-Adapter soll den Hotspot aufbauen?"$'\n'"Der andere verbindet sich mit dem normalen WLAN. Bist du gerade über WLAN verbunden, kann die Verbindung abbrechen." "$H_DEV" "${adapter[@]}" || return 1
         H_DEV=$ANTWORT
     fi
     text="Name des Hotspots"
@@ -1191,7 +1226,9 @@ profile_loeschen() {
 }
 
 hotspot_schreiben() {
-    local netz i
+    local netz i uuid ap=ap0 H_PLATZ=""
+    if (( $(wlan_adapter | wc -l) > 1 )); then H_PLATZ=$(adapter_platz "$H_DEV"); fi
+    [[ -z "$H_PLATZ" ]] || ap=""
     if [[ -n "$H_LAND" ]]; then
         $SUDO raspi-config nonint do_wifi_country "$H_LAND" || fehler "Das Land '$H_LAND' wurde nicht angenommen."
     fi
@@ -1218,10 +1255,17 @@ hotspot_schreiben() {
             connection.autoconnect-priority -10 ipv4.method auto >/dev/null || fehler "Der Netzwerkport konnte nicht eingerichtet werden."
     fi
     # WPA2 mit abgeschaltetem PMF, damit sich auch ältere Geräte verbinden können.
-    nm connection add type wifi ifname ap0 con-name "$HOTSPOT" ssid "$H_SSID" connection.autoconnect no \
+    nm connection add type wifi ifname "${ap:-*}" con-name "$HOTSPOT" ssid "$H_SSID" connection.autoconnect no \
         802-11-wireless.mode ap 802-11-wireless.band bg 802-11-wireless.channel 6 \
         wifi-sec.key-mgmt wpa-psk wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp \
         wifi-sec.pmf disable wifi-sec.psk "$H_PW" "${netz[@]}" >/dev/null || fehler "Der Hotspot konnte nicht angelegt werden."
+    if [[ -n "$H_PLATZ" ]]; then
+        # Gespeicherte WLANs, die an einen Adapter gebunden sind, für den anderen freigeben.
+        while IFS= read -r uuid; do
+            [[ -z "$(LC_ALL=C nmcli -g connection.interface-name connection show "$uuid")" ]] \
+                || nm connection modify "$uuid" connection.interface-name "" || true
+        done < <(LC_ALL=C nmcli -g UUID,TYPE,NAME connection show | sed -n '/:macarthur-hotspot$/d;s/:802-11-wireless:.*//p')
+    fi
     nm radio wifi on || true
     hotspot_programm | schreiben "$LIB/hotspot.sh" "$SUDO"
     hotspot_dienst "$H_DEV" ${H_PORT:+"$H_PORT"} | dienst "$HOTSPOT_UNIT"
@@ -1241,10 +1285,12 @@ hotspot_adressen() {
 
 hotspot_anlegen() { lauf "WLAN-Hotspot '$H_SSID' einrichten" hotspot_schreiben || return 1
     hotspot_adressen
+    if (( $(wlan_adapter | wc -l) > 1 )); then info "Der Hotspot hat einen eigenen Adapter ($H_DEV), das normale WLAN läuft über den anderen."; fi
     [[ -z "$H_PORT" ]] || info "Geräte am Netzwerkport kommen etwa eine Minute nach dem Einstecken ins Hotspot-Netz."
 }
 
 hotspot_aendern() {
+    local a
     # Bricht mit dem Hotspot auch diese Sitzung ab?
     if [[ " ${SSH_CONNECTION:-} " == *" $HOTSPOT_IP "* ]]; then
         frage "Trotzdem fortfahren?"$'\n'"Du bist über den Hotspot verbunden, deine Verbindung bricht dabei ab." || return 0
@@ -1256,6 +1302,7 @@ hotspot_aendern() {
         netzwerkport)
             # Alles andere bleibt, wie es ist.
             H_DEV=$(sed -n 's/^ExecStart=.*hotspot\.sh \([^ ]*\).*/\1/p' "$HOTSPOT_UNIT")
+            for a in $(wlan_adapter); do ! grep -qxF "Environment=PLATZ=$(adapter_platz "$a")" "$HOTSPOT_UNIT" || H_DEV=$a; done
             H_SSID=$(hotspot_wert 802-11-wireless.ssid); H_PW=""; H_LAND=""
             if [[ -z "$(netzwerkport)" ]]; then warn "Kein Netzwerkport gefunden, es bleibt, wie es ist."; return 0; fi
             port_fragen
@@ -1275,6 +1322,8 @@ hotspot() {
     voraussetzungen
     hotspot_moeglich || fehler "Der Hotspot braucht einen WLAN-Adapter und NetworkManager. Den gibt es ab Raspberry Pi OS Bookworm."
     anfang "WLAN-Hotspot" "läuft neben dem normalen WLAN des Pi"
+    if (( $(wlan_adapter | wc -l) < 2 )); then info "Mit nur einem WLAN-Adapter kann das normale WLAN ausfallen. Zuverlässiger ist ein zweiter am USB-Anschluss."
+    elif hotspot_da && ! grep -q 'PLATZ=' "$HOTSPOT_UNIT"; then info "Zweiter WLAN-Adapter gefunden. Den Hotspot darauf umstellen: $(start) hotspot aendern"; fi
     if ! hotspot_da; then
         [[ "${1:-}" != loeschen ]] || fehler "Es ist kein Hotspot eingerichtet."
         hotspot_fragen || fehler "Abgebrochen, es wurde nichts geändert."
