@@ -39,7 +39,7 @@ Der Pi kann ein eigenes WLAN aufbauen und gleichzeitig mit einem anderen WLAN ve
 
 **Empfohlen ist dafür ein zweiter WLAN-Adapter am USB-Anschluss.** Einer baut dann nur den Hotspot auf, der andere verbindet sich mit dem normalen WLAN. Beide stören sich nicht und brauchen keinen gemeinsamen Kanal. Adapter einstecken, `macarthur-hat hotspot aendern` starten und den eingebauten Adapter für den Hotspot wählen. Der USB-Adapter muss dann nur normale WLAN-Verbindungen können, sein Treiber sollte im Linux-Kernel enthalten sein.
 
-- Signal K im Hotspot: `http://10.42.0.1:3000`
+- Signal K im Hotspot: `http://10.42.0.1:3000` oder wie in anderen Netzen mit dem Namen des Pi, zum Beispiel `http://raspberrypi.local:3000`
 - SSH im Hotspot: `ssh <Benutzer>@10.42.0.1`
 
 ### Mit nur einem Adapter
