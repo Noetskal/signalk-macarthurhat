@@ -1102,6 +1102,44 @@ eigener_adapter() {
     return 1
 }
 
+# Stromsparen macht den Pi zeitweise unerreichbar.
+wach_halten() {
+    ! iw dev "$1" get power_save 2>/dev/null | grep -q ': on' || iw dev "$1" set power_save off
+}
+
+# Überwacht das normale WLAN auf dem anderen Adapter. Hängt es, wird es neu verbunden:
+# nach 30 Sekunden ohne Antwort des Routers oder zwei Minuten ohne Verbindung.
+netz="" profil="" antwortet=0 stumm=0 getrennt=0
+netz_pruefen() {
+    netz=""
+    for g in "${SYS:-/sys}"/class/net/*; do
+        if [ -e "$g/phy80211" ] && [ "${g##*/}" != "$wlan" ]; then netz=${g##*/}; break; fi
+    done
+    [ -n "$netz" ] || return 0
+    wach_halten "$netz"
+    case "$(nmcli -g GENERAL.STATE device show "$netz")" in
+        100*)
+            getrennt=0
+            neu=$(nmcli -g GENERAL.CON-UUID device show "$netz")
+            [ "$neu" = "$profil" ] || { profil=$neu antwortet=0 stumm=0; }
+            gw=$(ip route show default dev "$netz" | sed -n 's/^default via \([^ ]*\).*/\1/p;q')
+            [ -n "$gw" ] || return 0
+            if ping -c 1 -W 3 -I "$netz" "$gw" >/dev/null 2>&1; then antwortet=1 stumm=0; return 0; fi
+            # Manche Router antworten nie, das ist kein Ausfall.
+            [ $antwortet = 1 ] || return 0
+            stumm=$((stumm + 1)); [ $stumm -ge 3 ] || return 0
+            echo "Der Router antwortet über $netz nicht mehr, neu verbinden" ;;
+        30*)
+            getrennt=$((getrennt + 1))
+            [ -n "$profil" ] && [ $getrennt -ge 12 ] || return 0
+            echo "$netz ist nicht verbunden, neu verbinden" ;;
+        *) return 0 ;;
+    esac
+    stumm=0 getrennt=0
+    if nmcli -w 45 connection up "$profil" ifname "$netz" >/dev/null 2>&1; then echo "$netz ist wieder verbunden"
+    else echo "$netz ließ sich nicht verbinden"; fi
+}
+
 if [ -n "${PLATZ:-}" ]; then
     iw dev ap0 del 2>/dev/null
     bereit=""
@@ -1113,7 +1151,8 @@ if [ -n "${PLATZ:-}" ]; then
             nmcli device set "$wlan" autoconnect no managed yes
             if nmcli -w 30 connection up "$name" ifname "$wlan" >/dev/null; then bereit=$wlan; melden "Der Hotspot läuft auf $wlan"
             else bereit=""; melden "Der Hotspot startet nicht auf $wlan"; sleep 20; fi
-        fi
+        else wach_halten "$wlan"; fi
+        netz_pruefen
         sleep "${PAUSE:-10}"
     done
 fi
