@@ -58,7 +58,7 @@ Das funktioniert nicht zuverlässig, das normale WLAN kann ausfallen. Der eingeb
 Auf Wunsch gehört auch der Netzwerkport des Pi zum Hotspot. Geräte am Kabel, einzeln oder über einen Switch, sind dann im selben Netz wie die Geräte im WLAN und bekommen ihre Adresse vom Pi.
 
 - Der Pi wartet nach dem Einstecken etwa eine Minute. Findet er in dieser Zeit einen Router am Kabel, bleibt der Port außerhalb des Hotspots und der Pi nutzt das Internet des Routers wie gewohnt.
-- Hängt dauerhaft ein Router am Kabel, die Frage mit Nein beantworten. Startet er langsamer als der Pi, erkennt der Pi ihn nicht rechtzeitig und verteilt in dessen Netz falsche Adressen.
+- Auch danach sucht er jede Minute nach einem Router und gibt den Port frei, sobald einer antwortet. Hängt dauerhaft ein Router am Kabel, trotzdem besser die Frage mit Nein beantworten.
 - Ist der Hotspot aus, arbeitet der Port wieder normal.
 
 Voraussetzung für den Hotspot ist NetworkManager, also Raspberry Pi OS ab Bookworm.

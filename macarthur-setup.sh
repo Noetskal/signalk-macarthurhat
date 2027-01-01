@@ -1076,20 +1076,85 @@ adapter_anlegen() {
     kanal=""
 }
 
-# Nimmt den Netzwerkport erst ins Hotspot-Netz, wenn das Kabel steckt und etwa eine
-# Minute lang kein Router Internet darüber angeboten hat. Sonst würde der Pi im
-# Netz des Routers als zweiter DHCP-Server stören.
+# Sucht an einem Anschluss nach einem fremden DHCP-Server, also nach einem Router.
+# 0: gefunden, seine Adresse wird ausgegeben. 1: keiner da. Alles andere: Prüfung ging nicht.
+fremder_router() {
+    python3 -I - "$1" <<'PY'
+import os, socket, struct, sys, time
+
+try:
+    s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800))
+    s.bind((sys.argv[1], 0))
+    mac = bytes.fromhex("026d68617401")
+    xid = os.urandom(4)
+    # DHCPDISCOVER, Antwort bitte an alle
+    dhcp = struct.pack("!4B4s2H16x16s192x", 1, 1, 6, 0, xid, 0, 0x8000, mac)
+    dhcp += bytes.fromhex("63825363" "350101" "37020103" "ff")
+    dhcp = dhcp.ljust(300, b"\0")
+    udp = struct.pack("!4H", 68, 67, 8 + len(dhcp), 0) + dhcp
+    kopf = struct.pack("!2B3H2BH4s4s", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0, b"\0" * 4, b"\xff" * 4)
+    summe = sum(struct.unpack("!10H", kopf))
+    summe = (summe & 0xFFFF) + (summe >> 16)
+    summe = (summe & 0xFFFF) + (summe >> 16)
+    kopf = kopf[:10] + struct.pack("!H", summe ^ 0xFFFF) + kopf[12:]
+    for _ in range(2):
+        s.send(b"\xff" * 6 + mac + b"\x08\x00" + kopf + udp)
+        ende = time.monotonic() + 4
+        while (rest := ende - time.monotonic()) > 0:
+            s.settimeout(rest)
+            try:
+                d = s.recv(2048)[14:]
+            except TimeoutError:
+                break
+            if len(d) < 48 or d[9] != 17:
+                continue
+            u = d[(d[0] & 15) * 4:]
+            if u[2:4] == b"\0\x44" and u[8:9] == b"\x02" and u[12:16] == xid:
+                print(socket.inet_ntoa(d[12:16]))
+                sys.exit(0)
+except Exception as fehler:
+    print(fehler, file=sys.stderr)
+    sys.exit(2)
+sys.exit(1)
+PY
+}
+
+kabel_freigeben() {
+    nmcli connection down macarthur-lan >/dev/null 2>&1
+    [ "$(nmcli -g GENERAL.STATE connection show macarthur-kabel)" = activated ] \
+        || nmcli -w 60 connection up macarthur-kabel >/dev/null 2>&1
+    router=1
+}
+
+# Nimmt den Netzwerkport erst ins Hotspot-Netz, wenn das Kabel steckt und eine Minute
+# lang kein Router zu finden war. Sonst würde der Pi in dessen Netz als zweiter
+# DHCP-Server stören. Auch danach sucht er jede Minute und gibt den Port notfalls frei.
 port_pruefen() {
     [ -n "$port" ] || return 0
     if [ "$(cat "${SYS:-/sys}/class/net/$port/carrier" 2>/dev/null)" != 1 ]; then ruhe=0 router=0; return 0; fi
-    [ "$(nmcli -g GENERAL.STATE connection show macarthur-lan)" != activated ] || return 0
+    ruhe=$((ruhe + 1))
+    if [ "$(nmcli -g GENERAL.STATE connection show macarthur-lan)" = activated ]; then
+        [ $ruhe -ge 6 ] || return 0
+        ruhe=0
+        if gefunden=$(fremder_router br-hat); then
+            echo "Router $gefunden am Netzwerkport gefunden, der Port verlässt den Hotspot"
+            kabel_freigeben
+        fi
+        return 0
+    fi
     if [ -n "$(ip route show default dev "$port")" ]; then
         [ $router = 1 ] || echo "Am Netzwerkport hängt ein Router, er bleibt außerhalb des Hotspots"
         ruhe=0 router=1; return 0
     fi
-    router=0 ruhe=$((ruhe + 1))
     [ $ruhe -ge 6 ] || return 0
     ruhe=0
+    gefunden=$(fremder_router "$port")
+    case $? in
+        0)  [ $router = 1 ] || echo "Router $gefunden am Netzwerkport gefunden, er bleibt außerhalb des Hotspots"
+            kabel_freigeben; return 0 ;;
+        1)  router=0 ;;
+        *)  echo "Der Netzwerkport ließ sich nicht prüfen, er bleibt außerhalb des Hotspots"; return 0 ;;
+    esac
     if nmcli -w 20 connection up macarthur-lan >/dev/null; then echo "Der Netzwerkport gehört jetzt zum Hotspot"
     else echo "Der Netzwerkport ließ sich nicht zum Hotspot hinzufügen"; fi
 }
