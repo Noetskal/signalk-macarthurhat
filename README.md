@@ -42,6 +42,8 @@ Der Pi kann ein eigenes WLAN aufbauen und gleichzeitig mit einem anderen WLAN ve
 - Signal K im Hotspot: `http://10.42.0.1:3000` oder wie in anderen Netzen mit dem Namen des Pi, zum Beispiel `http://raspberrypi.local:3000`
 - SSH im Hotspot: `ssh <Benutzer>@10.42.0.1`
 
+Der Dienst schaltet den Stromsparmodus beider Adapter ab und verbindet das normale WLAN neu, wenn es hängt. Was er getan hat, zeigt `journalctl -u macarthur-hotspot`.
+
 ### Mit nur einem Adapter
 
 Das funktioniert nicht zuverlässig, das normale WLAN kann ausfallen. Der eingebaute WLAN-Chip kann beides nur auf demselben Kanal. Der Dienst `macarthur-hotspot` legt dafür den zweiten Adapter `ap0` an und stellt den Hotspot immer auf den Kanal des anderen WLANs ein. Daraus folgt:
